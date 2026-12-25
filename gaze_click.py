@@ -743,18 +743,28 @@ def _label_for_rect(rect, uia_names):
     return best_name
 
 
-def find_foreground_buttons(hwnd=None, gaze_pt=None, limit=80):
-    """Return ``[(label, rect), ...]`` for visible clickable controls in the active window.
+def find_foreground_buttons(hwnd=None, gaze_pt=None, limit=400):
+    """Return ``[(label, rect), ...]`` for visible clickable controls in the target window(s).
 
-    Used by STT voice commands so the user can speak a displayed button's label directly.
+    Checks both the window under ``gaze_pt`` (if any) and the foreground window so speaking
+    a button name works even when TabunKoko itself currently has focus.
     """
     import comtypes
     import comtypes.client
 
-    root = hwnd or user.GetForegroundWindow()
-    if root:
-        root = user.GetAncestor(root, 2) or root
-    if not root:
+    roots = []
+    if gaze_pt is not None:
+        h_gaze = user.WindowFromPoint(w.POINT(round(gaze_pt[0]), round(gaze_pt[1])))
+        if h_gaze:
+            r_gaze = user.GetAncestor(h_gaze, 2) or h_gaze
+            if r_gaze:
+                roots.append(r_gaze)
+    h_fg = hwnd or user.GetForegroundWindow()
+    if h_fg:
+        r_fg = user.GetAncestor(h_fg, 2) or h_fg
+        if r_fg and r_fg not in roots:
+            roots.append(r_fg)
+    if not roots:
         return []
     comtypes.CoInitialize()
     try:
@@ -772,26 +782,32 @@ def find_foreground_buttons(hwnd=None, gaze_pt=None, limit=80):
         for pid in (30001, 30022, 30010, 30005):  # BoundingRect, Offscreen, Enabled, Name
             cache.AddProperty(pid)
 
-        found = ui.ElementFromHandle(root).FindAllBuildCache(4, cond, cache)
         out = []
         seen = set()
-        for i in range(found.Length):
-            el = found.GetElement(i)
-            if el.CachedIsOffscreen or not el.CachedIsEnabled:
+        for root in roots:
+            try:
+                found = ui.ElementFromHandle(root).FindAllBuildCache(4, cond, cache)
+            except Exception:
                 continue
-            name = (el.CachedName or "").strip()
-            if not name:
-                continue
-            b = el.CachedBoundingRectangle
-            bw, bh = b.right - b.left, b.bottom - b.top
-            if bw < 8 or bh < 8 or bw > 900 or bh > 240:
-                continue
-            rect = (int(b.left), int(b.top), int(b.right), int(b.bottom))
-            key = (name, rect)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append((name, rect))
+            for i in range(found.Length):
+                el = found.GetElement(i)
+                if el.CachedIsOffscreen or not el.CachedIsEnabled:
+                    continue
+                name = (el.CachedName or "").strip()
+                if not name:
+                    continue
+                b = el.CachedBoundingRectangle
+                bw, bh = b.right - b.left, b.bottom - b.top
+                if bw < 8 or bh < 8 or bw > 900 or bh > 240:
+                    continue
+                rect = (int(b.left), int(b.top), int(b.right), int(b.bottom))
+                key = (name, rect)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append((name, rect))
+                if len(out) >= limit:
+                    break
             if len(out) >= limit:
                 break
         if gaze_pt is not None:

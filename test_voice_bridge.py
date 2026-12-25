@@ -55,9 +55,11 @@ class TestVoiceCommands(unittest.TestCase):
 class TestButtonLabelMatching(unittest.TestCase):
     def test_extract_button_query(self):
         self.assertEqual(extract_button_query("保存を押して"), ("保存", True))
+        self.assertEqual(extract_button_query("設定を押して、"), ("設定", True))
+        self.assertEqual(extract_button_query("保存ボタンを押してください。"), ("保存", True))
         self.assertEqual(extract_button_query("送信ボタンをクリック"), ("送信", True))
-        self.assertEqual(extract_button_query("Click Settings"), ("settings", True))
-        self.assertEqual(extract_button_query("送信"), ("送信", False))
+        self.assertEqual(extract_button_query("Click Settings."), ("settings", True))
+        self.assertEqual(extract_button_query("送信。"), ("送信", False))
 
     def test_match_button_label_and_gaze_tiebreak(self):
         buttons = [

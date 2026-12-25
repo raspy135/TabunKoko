@@ -2128,9 +2128,12 @@ class Panel(tk.Tk):
             if hit is not None:
                 _, label, rect, _score = hit
                 self.hint_queue.put(("voice_btn", label, rect))
+            else:
+                self.hint_queue.put(("voice_miss", query, len(buttons)))
         threading.Thread(target=worker, daemon=True).start()
 
     def _handle_voice_transcript(self, transcript):
+        self.result = f"🎤 {transcript}"
         active_keys = [k for k, _ in self.hint_mode["items"]] if self.hint_mode is not None else None
         active_labels = self.hint_mode.get("labels") if self.hint_mode is not None else None
         cmd = parse_voice_command(transcript, active_hint_keys=active_keys, active_hint_labels=active_labels)
@@ -3204,6 +3207,10 @@ class Panel(tk.Tk):
                 self.result = f"STT → clicked {btn_label}"
                 self.overlay.show(f"🎤  {btn_label}", True, btn_rect)
                 self._speak(f"{btn_label[:20]}を押しました" if self.lang == "ja" else f"Clicked {btn_label[:20]}")
+            elif ev[0] == "voice_miss":
+                _, spoken_q, n_btns = ev
+                self.result = f"🎤 「{spoken_q}」一致なし (候補{n_btns}件)" if self.lang == "ja" else f"🎤 No button matched '{spoken_q}' ({n_btns} scanned)"
+                self.overlay.show(f"🎤  {spoken_q}", False, None)
             elif ev[0] == "ready":
                 _, ev_seq, gaze_pt, rects, info = ev
                 if ev_seq != self.hint_seq or not self.click_hints_on:

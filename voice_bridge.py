@@ -577,7 +577,7 @@ _PUNCT_RE = re.compile(r"[\s。、．，,.!！?？「」『』()（）・\-~〜]
 
 
 _BTN_SUFFIX_RE = re.compile(
-    r"(?:ボタン)?(?:を)?(?:押して|おして|押す|おす|クリックして|クリック|くりっく|選択して|選択|開いて|開く)$"
+    r"(?:の)?(?:ボタン|リンク|タブ|メニュー)?(?:を)?(?:押してください|おしてください|押して|おして|押す|おす|クリックして|クリック|くりっく|選択して|選択|開いて|開く|実行して|実行)$"
 )
 _BTN_PREFIX_RE = re.compile(r"^(?:click|press|tap|open|select)\s+", re.IGNORECASE)
 
@@ -592,12 +592,17 @@ def _norm_cmd(text: str) -> str:
 
 
 def extract_button_query(text: str) -> tuple[str, bool]:
-    """Strip action suffixes/prefixes like 'を押して'/'click ' from an utterance.
+    """Strip punctuation and action suffixes/prefixes like 'を押して。'/'click ' from an utterance.
 
     Returns ``(normalized_query, explicit_action)`` where ``explicit_action`` is True
     when the speaker explicitly asked to press/click a button.
     """
     raw = (text or "").strip()
+    if not raw:
+        return "", False
+    # Strip leading/trailing punctuation (e.g. Haas-ja outputs trailing '。' or '、')
+    # BEFORE checking prefix/suffix patterns.
+    raw = re.sub(r"^[\s。、．，,.!！?？「」『』()（）・\-~〜]+|[\s。、．，,.!！?？「」『』()（）・\-~〜]+$", "", raw)
     if not raw:
         return "", False
     explicit = False
@@ -821,6 +826,7 @@ class SpeechCommandListener:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                bufsize=1,
                 encoding="utf-8",
                 errors="replace",
                 creationflags=CREATE_NO_WINDOW,
