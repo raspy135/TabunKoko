@@ -177,6 +177,9 @@ STRINGS = {
         "msg_voice_tts_off": "CPU TTS voice feedback off",
         "msg_voice_cmd_on": "Voice commands (STT) on",
         "msg_voice_cmd_off": "Voice commands (STT) off",
+        "lbl_vlm_learn": "Julietta VLM recursive learning",
+        "msg_vlm_on": "Julietta VLM recursive learning on",
+        "msg_vlm_off": "Julietta VLM recursive learning off",
     },
     "ja": {
         "settings_title": "TabunKoko — 設定",
@@ -324,6 +327,9 @@ STRINGS = {
         "msg_voice_tts_off": "CPU音声フィードバック：オフ",
         "msg_voice_cmd_on": "音声ボタン操作 (STT)：オン",
         "msg_voice_cmd_off": "音声ボタン操作 (STT)：オフ",
+        "lbl_vlm_learn": "Julietta VLM 再帰学習",
+        "msg_vlm_on": "Julietta VLM 再帰学習：オン",
+        "msg_vlm_off": "Julietta VLM 再帰学習：オフ",
     },
 }
 

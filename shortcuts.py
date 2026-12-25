@@ -18,6 +18,7 @@ from gaze_click import (AUTO_TIMEOUT, KEYS, CandidateOverlay, HotkeyCapture,
                         VALID_DETECTORS, available_detectors, find_candidates,
                         find_foreground_buttons, release_modifiers, ui_detector, use_detector)
 from voice_bridge import VoiceBridge, match_button_label, parse_voice_command
+from julietta_vlm import RecursiveVLMRuntime, capture_gaze_crop
 from i18n import VALID_LANGS, resolve_lang, tr
 from overlay import Overlay
 from pointer import GazePointer, HandNudge, center
@@ -552,6 +553,7 @@ DEFAULT_SETTINGS = {
     "zone_mode": "block",
     "voice_tts_on": True,
     "voice_cmd_on": True,
+    "vlm_learn_on": True,
 }
 VALID_CAM_RES = ("auto", "1080p", "720p", "480p")
 VALID_ZONE_MODES = ("block", "palm")
@@ -587,7 +589,7 @@ def load_settings(path=SETTINGS_STORE):
             return cfg
         if raw.get("side") in ("Right", "Left"):
             cfg["side"] = raw["side"]
-        for key in ("swipe_on", "pointer_hand_on", "spatial_switch_on", "show_video_on", "click_hints_on", "park_after_click", "palm_only_on", "debug_log_on", "use_gpu_on", "voice_tts_on", "voice_cmd_on"):
+        for key in ("swipe_on", "pointer_hand_on", "spatial_switch_on", "show_video_on", "click_hints_on", "park_after_click", "palm_only_on", "debug_log_on", "use_gpu_on", "voice_tts_on", "voice_cmd_on", "vlm_learn_on"):
             if key in raw and isinstance(raw[key], bool):
                 cfg[key] = raw[key]
         if "hint_vk" in raw and isinstance(raw["hint_vk"], int):
@@ -1309,8 +1311,10 @@ class Panel(tk.Tk):
         self.debug_log_on = saved["debug_log_on"]
         self.voice_tts_on = saved["voice_tts_on"]
         self.voice_cmd_on = saved["voice_cmd_on"]
+        self.vlm_learn_on = saved["vlm_learn_on"]
         self.voice_queue = queue.Queue()
         self.voice = VoiceBridge(on_transcript=self.voice_queue.put, tts_on=self.voice_tts_on, cmd_on=self.voice_cmd_on)
+        self.vlm = RecursiveVLMRuntime()
         self.cam_res = saved["cam_res"]
         self.cam_reload = threading.Event()
         self.diag = DiagLogger(enabled=self.debug_log_on)
@@ -1437,6 +1441,12 @@ class Panel(tk.Tk):
         _lbl(r_vcmd, "lbl_voice_cmd", font=ui_font(10), bg=BG, fg=TEXT).pack(side="left")
         self.voice_cmd_switch = ToggleSwitch(r_vcmd, value=self.voice_cmd_on, command=self.toggle_voice_cmd, bg=BG)
         self.voice_cmd_switch.pack(side="right")
+
+        r_vlm = tk.Frame(body, bg=BG)
+        r_vlm.pack(fill="x", pady=(0, 10))
+        _lbl(r_vlm, "lbl_vlm_learn", font=ui_font(10), bg=BG, fg=TEXT).pack(side="left")
+        self.vlm_switch = ToggleSwitch(r_vlm, value=self.vlm_learn_on, command=self.toggle_vlm_learn, bg=BG)
+        self.vlm_switch.pack(side="right")
 
     def _build_settings_window(self):
         win = tk.Toplevel(self)
@@ -1919,6 +1929,7 @@ class Panel(tk.Tk):
             "zone_mode": self.zone_mode,
             "voice_tts_on": self.voice_tts_on,
             "voice_cmd_on": self.voice_cmd_on,
+            "vlm_learn_on": self.vlm_learn_on,
         })
 
     def choose_zone_mode(self, mode_id):
@@ -2095,6 +2106,36 @@ class Panel(tk.Tk):
             self._speak(("音声操作オン" if self.voice_cmd_on else "音声操作オフ") if self.lang == "ja"
                         else ("Voice commands on" if self.voice_cmd_on else "Voice commands off"))
 
+    def toggle_vlm_learn(self):
+        self.vlm_learn_on = bool(self.vlm_switch.get())
+        self.result = self.t("msg_vlm_on" if self.vlm_learn_on else "msg_vlm_off")
+        self._save_settings()
+
+    def _current_focus_xy(self):
+        if self.test_gaze_pt is not None:
+            return self.test_gaze_pt
+        pt = wintypes.POINT()
+        if user.GetCursorPos(ctypes.byref(pt)):
+            return (float(pt.x), float(pt.y))
+        return None
+
+    def _vlm_observe(self, center_xy, intent, action_name, target_xy=None, key_name="none"):
+        if not self.vlm_learn_on or not self.vlm.available or center_xy is None:
+            return
+        def _bg():
+            try:
+                crop, (x0, y0, x1, y1) = capture_gaze_crop(center_xy)
+                if target_xy is not None and (x1 - x0) > 0 and (y1 - y0) > 0:
+                    xy_norm = ((target_xy[0] - x0) / (x1 - x0), (target_xy[1] - y0) / (y1 - y0))
+                else:
+                    xy_norm = (0.5, 0.5)
+                self.vlm.observe(crop, intent or "", action_name, xy_norm=xy_norm, key_name=key_name, auto_train_steps=2)
+                if self.vlm.steps_trained > 0 and self.vlm.steps_trained % 20 == 0:
+                    self.vlm.save()
+            except Exception:
+                pass
+        threading.Thread(target=_bg, name="VLMObserve", daemon=True).start()
+
     def _trigger_gaze_hints(self, source_label=None):
         hk_name = source_label or vk_label(self.hint_vk)
         self.overlay.hide_notice()
@@ -2160,6 +2201,42 @@ class Panel(tk.Tk):
                 self.commands.put_nowait((self.epoch, ("voice", "field"), user.GetForegroundWindow(), time.monotonic()))
         elif action == "gesture_toggle":
             self.switch()
+        elif action == "mouse" and arg:
+            xy = self._current_focus_xy()
+            self.own_click_at = time.monotonic()
+            self.vlm.executor.execute(arg, x=xy[0] if xy else None, y=xy[1] if xy else None)
+            self._vlm_observe(xy, transcript, arg, target_xy=xy)
+            self.result = f"🎤 Mouse → {arg}"
+            self.overlay.show(f"🖱  {arg}", True, None)
+            self._speak({"right_click": "右クリック", "double_click": "ダブルクリック",
+                         "scroll_up": "上スクロール", "scroll_down": "下スクロール"}.get(arg, arg)
+                        if self.lang == "ja" else arg)
+        elif action == "key_action" and arg:
+            xy = self._current_focus_xy()
+            self.vlm.executor.execute("hotkey", key_name=arg)
+            self._vlm_observe(xy, transcript, "hotkey", key_name=arg)
+            self.result = f"🎤 Key → {arg}"
+            self.overlay.show(f"⌨  {arg}", True, None)
+            self._speak(arg if self.lang != "ja" else {
+                "copy": "コピー", "paste": "貼り付け", "undo": "元に戻す",
+                "select_all": "全選択", "enter": "エンター", "tab": "タブ",
+                "backspace": "削除", "close_tab": "タブを閉じました",
+                "next_tab": "次のタブ", "prev_tab": "前のタブ",
+            }.get(arg, arg))
+        elif action == "type_text" and arg:
+            xy = self._current_focus_xy()
+            self.vlm.executor.type_text(arg)
+            self._vlm_observe(xy, arg, "type_text")
+            self.result = f"🎤 Type → {arg}"
+            self.overlay.show(f"⌨  {arg}", True, None)
+            self._speak("入力しました" if self.lang == "ja" else "Typed")
+        elif action == "vlm_run":
+            xy = self._current_focus_xy()
+            if xy is not None and self.vlm.available:
+                def _run_vlm():
+                    pred = self.vlm.predict_and_execute(xy, intent=arg or "")
+                    self.hint_queue.put(("vlm_done", pred))
+                threading.Thread(target=_run_vlm, daemon=True).start()
         elif action == "button" and arg:
             self._click_button_by_voice(arg)
 
@@ -2298,6 +2375,7 @@ class Panel(tk.Tk):
         self.pointer.active = False
         self.pointer.stop.set()
         self.stop.set()
+        self.vlm.save()
         self.voice.stop()
         self.guard.stop()
         self.diag.close()
@@ -3204,9 +3282,17 @@ class Panel(tk.Tk):
                 click_at(*target_pt)
                 if self.park_cursor_on:
                     self.after(60, lambda p=target_pt: self._park_cursor_after_click(p))
+                self._vlm_observe(self._current_focus_xy() or target_pt, btn_label, "click", target_xy=target_pt)
                 self.result = f"STT → clicked {btn_label}"
                 self.overlay.show(f"🎤  {btn_label}", True, btn_rect)
                 self._speak(f"{btn_label[:20]}を押しました" if self.lang == "ja" else f"Clicked {btn_label[:20]}")
+            elif ev[0] == "vlm_done":
+                _, pred = ev
+                act = pred.get("action", "noop")
+                conf = pred.get("confidence", 0.0)
+                self.result = f"Julietta VLM → {act} ({round(conf * 100)}%, steps={pred.get('steps_trained', 0)})"
+                self.overlay.show(f"🧠 VLM: {act} ({round(conf * 100)}%)", bool(pred.get("executed")), None)
+                self._speak(f"実行しました" if self.lang == "ja" else f"VLM {act}")
             elif ev[0] == "voice_miss":
                 _, spoken_q, n_btns = ev
                 self.result = f"🎤 「{spoken_q}」一致なし (候補{n_btns}件)" if self.lang == "ja" else f"🎤 No button matched '{spoken_q}' ({n_btns} scanned)"
@@ -3258,6 +3344,7 @@ class Panel(tk.Tk):
                         self.looks.observe(mode["gaze"], target_pt)
                         key_lbl = items[chosen_idx][0]
                         btn_lbl = (mode.get("labels") or [])[chosen_idx] if chosen_idx < len(mode.get("labels") or []) else ""
+                        self._vlm_observe(mode["gaze"], btn_lbl or key_lbl, "click", target_xy=target_pt)
                         shown = f"{key_lbl} ({btn_lbl})" if btn_lbl else key_lbl
                         self.result = f"{vk_label(self.hint_vk)} → clicked {shown}"
                         spoken = (f"{btn_lbl[:20]}を押しました" if btn_lbl else f"{key_lbl}をクリック") if self.lang == "ja" else f"Clicked {btn_lbl[:20] or key_lbl}"

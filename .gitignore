@@ -11,6 +11,8 @@ gaze_*.json
 settings.json
 ignore_zones.json
 gesture_log.jsonl
+julietta_vlm.npz
+_vlm_bench.npz
 
 # Downloaded third-party model weights & binaries
 bin/

@@ -579,6 +579,31 @@ _PUNCT_RE = re.compile(r"[\s。、．，,.!！?？「」『』()（）・\-~〜]
 _BTN_SUFFIX_RE = re.compile(
     r"(?:の)?(?:ボタン|リンク|タブ|メニュー)?(?:を)?(?:押してください|おしてください|押して|おして|押す|おす|クリックして|クリック|くりっく|選択して|選択|開いて|開く|実行して|実行)$"
 )
+_TYPE_TEXT_RE = re.compile(r"^(.+?)(?:と入力|って入力|と打って|って打って|を入力)$")
+
+_KEY_VOICE_COMMANDS = (
+    (("コピー", "こぴー", "copy"), "copy"),
+    (("貼り付け", "はりつけ", "ペースト", "ぺーすと", "paste"), "paste"),
+    (("元に戻す", "もとにもどす", "アンドゥ", "あんどぅ", "undo"), "undo"),
+    (("全選択", "ぜんせんたく", "selectall"), "select_all"),
+    (("タブを閉じる", "たぶをとじる", "closetab"), "close_tab"),
+    (("次のタブ", "つぎのたぶ", "nexttab"), "next_tab"),
+    (("前のタブ", "まえのたぶ", "prevtab"), "prev_tab"),
+    (("バックスペース", "ばっくすぺーす", "一文字消す", "backspace"), "backspace"),
+    (("デリート", "でりーと", "delete"), "delete"),
+    (("タブ", "たぶ", "tab"), "tab"),
+    (("エンター", "えんたー", "改行", "かいぎょう", "enter"), "enter"),
+    (("スペース", "すぺーす", "space"), "space"),
+)
+
+_MOUSE_VOICE_COMMANDS = (
+    (("右クリック", "みぎくりっく", "rightclick"), "right_click"),
+    (("ダブルクリック", "だぶるくりっく", "doubleclick"), "double_click"),
+    (("下にスクロール", "したにすくろーる", "下スクロール", "スクロールダウン", "scrolldown"), "scroll_down"),
+    (("上にスクロール", "うえにすくろーる", "上スクロール", "スクロールアップ", "scrollup"), "scroll_up"),
+)
+
+
 _BTN_PREFIX_RE = re.compile(r"^(?:click|press|tap|open|select)\s+", re.IGNORECASE)
 
 
@@ -726,7 +751,24 @@ def parse_voice_command(
             if hit is not None:
                 return ("pick", str(hit[2]))
 
-    # 3. Explicit "〇〇を押して / 〇〇をクリック" targets a displayed button directly.
+    # 3. Direct mouse, keyboard, text typing, and Julietta VLM execution commands.
+    stripped_raw = re.sub(r"^[\s。、．，,.!！?？「」『』]+|[\s。、．，,.!！?？「」『』]+$", "", raw)
+    m_type = _TYPE_TEXT_RE.match(stripped_raw)
+    if m_type and m_type.group(1).strip():
+        return ("type_text", m_type.group(1).strip())
+
+    if any(k in norm for k in ("おまかせ", "自動操作", "じどうそうさ", "vlm", "ブイエルエム", "ぶいえるえむ")):
+        return ("vlm_run", stripped_raw)
+
+    for phrases, mouse_act in _MOUSE_VOICE_COMMANDS:
+        if any(p in norm for p in phrases):
+            return ("mouse", mouse_act)
+
+    for phrases, key_name in _KEY_VOICE_COMMANDS:
+        if any(norm == p or (len(p) >= 3 and p in norm) for p in phrases):
+            return ("key_action", key_name)
+
+    # 4. Explicit "〇〇を押して / 〇〇をクリック" targets a displayed button directly.
     query, explicit = extract_button_query(raw)
     if explicit and query and query not in ("ここ", "ココ", "ヒント", "ひんと"):
         return ("button", raw)

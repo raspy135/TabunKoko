@@ -70,6 +70,13 @@ The authors of these works do not endorse TabunKoko and are not connected with i
 - License: MIT License
 - Not bundled / 非同梱
 
+### Julietta (optional recursive-learning compact VLM backend)
+
+- Source: https://github.com/zapabob/Julietta (`pip install julietta`)
+- License: MIT License
+- Optional Python package; not bundled in the repository. When absent, `julietta_vlm.py` still provides the Win32 keyboard/mouse executor and skips VLM training/inference cleanly.
+- 任意の Python パッケージ（MIT ライセンス・リポジトリ非同梱）。未導入時は VLM 学習・推論をスキップして通常動作します。
+
 ## Software / ソフトウェア
 
 The Windows ZIP contains Python 3.11 (`python/LICENSE.txt`), Tcl/Tk (`python/tcl/tk8.6/license.terms`) and the
