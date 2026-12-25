@@ -12,7 +12,9 @@ Architecture:
 from __future__ import annotations
 
 import base64
-from collections import OrderedDict
+from collections import OrderedDict, deque
+import ctypes
+from ctypes import wintypes
 import glob
 import io
 import json
@@ -801,20 +803,122 @@ def parse_voice_command(
     return None
 
 
+class _WAVEFORMATEX(ctypes.Structure):
+    _fields_ = [
+        ("wFormatTag", wintypes.WORD),
+        ("nChannels", wintypes.WORD),
+        ("nSamplesPerSec", wintypes.DWORD),
+        ("nAvgBytesPerSec", wintypes.DWORD),
+        ("nBlockAlign", wintypes.WORD),
+        ("wBitsPerSample", wintypes.WORD),
+        ("cbSize", wintypes.WORD),
+    ]
+
+
+class _WAVEHDR(ctypes.Structure):
+    _fields_ = [
+        ("lpData", ctypes.c_void_p),
+        ("dwBufferLength", wintypes.DWORD),
+        ("dwBytesRecorded", wintypes.DWORD),
+        ("dwUser", ctypes.c_size_t),
+        ("dwFlags", wintypes.DWORD),
+        ("dwLoops", wintypes.DWORD),
+        ("lpNext", ctypes.c_void_p),
+        ("reserved", ctypes.c_size_t),
+    ]
+
+
+_WHDR_DONE = 0x00000001
+_WAVE_MAPPER = 0xFFFFFFFF
+
+
+class _WinMicCapture:
+    """Zero-dependency 16 kHz mono 16-bit PCM microphone reader via Win32 ``winmm.dll``."""
+
+    def __init__(self, sample_rate: int = 16000, chunk_ms: int = 100, n_buffers: int = 6):
+        self.sample_rate = int(sample_rate)
+        self.chunk_bytes = int(self.sample_rate * 2 * chunk_ms // 1000)
+        self.n_buffers = max(3, int(n_buffers))
+        self._winmm = getattr(ctypes, "windll", None).winmm if hasattr(ctypes, "windll") else None
+        self._hwi = ctypes.c_void_p()
+        self._bufs = []
+        self._hdrs = []
+
+    def open(self) -> bool:
+        if self._winmm is None or self._winmm.waveInGetNumDevs() <= 0:
+            return False
+        fmt = _WAVEFORMATEX(1, 1, self.sample_rate, self.sample_rate * 2, 2, 16, 0)
+        rc = self._winmm.waveInOpen(ctypes.byref(self._hwi), _WAVE_MAPPER, ctypes.byref(fmt), 0, 0, 0)
+        if rc != 0:
+            return False
+        self._bufs = [ctypes.create_string_buffer(self.chunk_bytes) for _ in range(self.n_buffers)]
+        self._hdrs = []
+        for buf in self._bufs:
+            hdr = _WAVEHDR(lpData=ctypes.addressof(buf), dwBufferLength=self.chunk_bytes)
+            self._winmm.waveInPrepareHeader(self._hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
+            self._winmm.waveInAddBuffer(self._hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
+            self._hdrs.append(hdr)
+        return self._winmm.waveInStart(self._hwi) == 0
+
+    def read_ready_chunks(self) -> list[bytes]:
+        out = []
+        if not self._hwi.value or self._winmm is None:
+            return out
+        for buf, hdr in zip(self._bufs, self._hdrs):
+            if hdr.dwFlags & _WHDR_DONE:
+                n = int(hdr.dwBytesRecorded)
+                if n > 0:
+                    out.append(buf.raw[:n])
+                hdr.dwBytesRecorded = 0
+                hdr.dwFlags &= ~_WHDR_DONE
+                self._winmm.waveInAddBuffer(self._hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
+        return out
+
+    def close(self):
+        if self._winmm is None or not self._hwi.value:
+            return
+        try:
+            self._winmm.waveInReset(self._hwi)
+            for hdr in self._hdrs:
+                self._winmm.waveInUnprepareHeader(self._hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
+            self._winmm.waveInClose(self._hwi)
+        except Exception:
+            pass
+        self._hwi = ctypes.c_void_p()
+        self._bufs = []
+        self._hdrs = []
+
+
+def _pcm16_rms(pcm: bytes) -> float:
+    count = len(pcm) // 2
+    if count <= 0:
+        return 0.0
+    samples = struct.unpack(f"<{count}h", pcm[: count * 2])
+    return math.sqrt(sum(s * s for s in samples) / count) / 32768.0
+
+
 class SpeechCommandListener:
-    """Background live microphone listener powered by ``speech.exe asr --vad silero-vad --live``."""
+    """Live microphone STT listener powered by ``irodori-cpu-say.exe listen`` (Haas-ja v1.5).
+
+    Captures 16 kHz PCM via Win32 ``winmm.dll`` with RMS VAD and delegates each utterance WAV
+    to ``irodori-cpu-say.exe listen`` (which invokes external ``speech.cpp`` on CPU as oracle).
+    """
 
     def __init__(
         self,
         on_transcript,
         speech_exe: str | None = None,
+        say_exe: str | None = None,
+        asr_model_path: str | None = None,
         asr_model: str = DEFAULT_ASR_MODEL,
         vad_model: str = DEFAULT_VAD_MODEL,
-        threads: int = 2,
+        threads: int = 4,
         is_muted=None,
     ):
         self.on_transcript = on_transcript
         self.speech_exe = speech_exe if speech_exe is not None else find_speech_exe()
+        self.say_exe = say_exe if say_exe is not None else find_irodori_say()
+        self.asr_model_path = asr_model_path if asr_model_path is not None else find_asr_model()
         self.asr_model = asr_model
         self.vad_model = vad_model
         self.threads = max(1, int(threads))
@@ -823,20 +927,31 @@ class SpeechCommandListener:
         self._proc: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
         self.running = False
+        self.backend = "irodori-cpu-say listen" if self.uses_irodori_listen else "speech.cpp live"
         self.last_error: str | None = None
 
     @property
+    def uses_irodori_listen(self) -> bool:
+        return bool(
+            self.say_exe and os.path.isfile(self.say_exe)
+            and self.asr_model_path and os.path.isfile(self.asr_model_path)
+            and self.speech_exe and os.path.isfile(self.speech_exe)
+        )
+
+    @property
     def available(self) -> bool:
-        return bool(self.speech_exe and os.path.isfile(self.speech_exe))
+        return self.uses_irodori_listen or bool(self.speech_exe and os.path.isfile(self.speech_exe))
 
     def start(self) -> bool:
         if not self.available:
-            self.last_error = "speech.exe not found"
+            self.last_error = "irodori-cpu-say.exe or external speech.exe not found"
             return False
         if self._thread is not None and self._thread.is_alive():
             return True
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="SpeechCommandListener", daemon=True)
+        target = self._run_irodori_listen if self.uses_irodori_listen else self._run_speech_live
+        self.backend = "irodori-cpu-say listen" if self.uses_irodori_listen else "speech.cpp live"
+        self._thread = threading.Thread(target=target, name="SpeechCommandListener", daemon=True)
         self._thread.start()
         return True
 
@@ -854,7 +969,104 @@ class SpeechCommandListener:
                     pass
         self.running = False
 
-    def _run(self):
+    def _transcribe_with_irodori_listen(self, pcm_bytes: bytes) -> str:
+        wav_bytes = pcm16_to_wav_bytes(pcm_bytes, sample_rate=16000, channels=1)
+        with tempfile.NamedTemporaryFile(prefix="tk_stt_", suffix=".wav", delete=False) as tf:
+            tf.write(wav_bytes)
+            wav_path = tf.name
+        try:
+            cmd = [
+                self.say_exe, "listen",
+                self.asr_model_path,
+                wav_path,
+                "--speech-exe", self.speech_exe,
+                "--threads", str(self.threads),
+            ]
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=CREATE_NO_WINDOW,
+            )
+            if res.returncode != 0:
+                self.last_error = (res.stderr or "").strip()[:160]
+                return ""
+            return res.stdout.strip()
+        finally:
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
+
+    def _run_irodori_listen(self):
+        mic = _WinMicCapture(sample_rate=16000, chunk_ms=100)
+        if not mic.open():
+            self.last_error = "Failed to open Windows microphone (waveInOpen)"
+            return
+        self.running = True
+        self.last_error = None
+        pre_roll: deque[bytes] = deque(maxlen=3)
+        utterance = bytearray()
+        in_speech = False
+        speech_chunks = 0
+        silence_chunks = 0
+        rms_thresh = 0.015
+        try:
+            while not self._stop.is_set():
+                chunks = mic.read_ready_chunks()
+                if not chunks:
+                    time.sleep(0.03)
+                    continue
+                muted = bool(self.is_muted is not None and self.is_muted())
+                for ch in chunks:
+                    if muted:
+                        in_speech = False
+                        utterance.clear()
+                        pre_roll.clear()
+                        speech_chunks = 0
+                        silence_chunks = 0
+                        continue
+                    rms = _pcm16_rms(ch)
+                    if not in_speech:
+                        pre_roll.append(ch)
+                        if rms >= rms_thresh:
+                            in_speech = True
+                            utterance.clear()
+                            for p in pre_roll:
+                                utterance.extend(p)
+                            speech_chunks = 1
+                            silence_chunks = 0
+                    else:
+                        utterance.extend(ch)
+                        if rms >= rms_thresh * 0.7:
+                            speech_chunks += 1
+                            silence_chunks = 0
+                        else:
+                            silence_chunks += 1
+                        # End utterance after 0.5s silence or 7.0s max length
+                        if silence_chunks >= 5 or len(utterance) >= 16000 * 2 * 7:
+                            pcm_copy = bytes(utterance)
+                            in_speech = False
+                            utterance.clear()
+                            pre_roll.clear()
+                            if speech_chunks >= 2:
+                                text = self._transcribe_with_irodori_listen(pcm_copy)
+                                if text and not self._stop.is_set():
+                                    try:
+                                        self.on_transcript(text)
+                                    except Exception:
+                                        pass
+                            speech_chunks = 0
+                            silence_chunks = 0
+        except Exception as exc:
+            self.last_error = str(exc)
+        finally:
+            mic.close()
+            self.running = False
+
+    def _run_speech_live(self):
         cmd = [
             self.speech_exe, "asr", self.asr_model,
             "--vad", self.vad_model,
@@ -921,6 +1133,8 @@ class VoiceBridge:
         self.listener = SpeechCommandListener(
             on_transcript=on_transcript or (lambda _t: None),
             speech_exe=self.tts.speech_exe,
+            say_exe=self.oracle.say_exe,
+            asr_model_path=self.oracle.asr_model_path,
             is_muted=lambda: self.tts.is_speaking,
         )
         self.tts_on = bool(tts_on)

@@ -88,6 +88,25 @@ class TestWavHelpers(unittest.TestCase):
     def test_default_asr_model_is_haas_ja(self):
         self.assertEqual(DEFAULT_ASR_MODEL, "haas-ja-v1.5:q4_k")
 
+    def test_listener_prefers_irodori_listen_when_available(self):
+        import os, tempfile
+        from voice_bridge import SpeechCommandListener
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_say = os.path.join(tmp, "irodori-cpu-say.exe")
+            fake_sp = os.path.join(tmp, "speech.exe")
+            fake_mdl = os.path.join(tmp, "Haas-629M-ja-v1.5-Q4_K.gguf")
+            for p in (fake_say, fake_sp, fake_mdl):
+                with open(p, "wb") as f:
+                    f.write(b"x")
+            listener = SpeechCommandListener(
+                on_transcript=lambda _t: None,
+                speech_exe=fake_sp,
+                say_exe=fake_say,
+                asr_model_path=fake_mdl,
+            )
+            self.assertTrue(listener.uses_irodori_listen)
+            self.assertEqual(listener.backend, "irodori-cpu-say listen")
+
     def test_pcm16_to_wav_and_rms(self):
         samples = [16384, -16384] * 2400  # 0.1s at 48kHz
         pcm = struct.pack(f"<{len(samples)}h", *samples)
