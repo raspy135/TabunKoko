@@ -55,6 +55,22 @@ class GazeClickTests(unittest.TestCase):
         self.assertIn((100, 100, 260, 132), merged)
         self.assertIn((100, 220, 240, 248), merged)
 
+    def test_buttons_and_toggles_beat_scattered_text_and_cv_blobs(self):
+        btn = (100, 100, 190, 132)
+        toggle = (210, 100, 256, 126)
+        nearby_text = (130, 145, 220, 165)
+        cv_blob = (140, 140, 180, 170)
+        merged = merge_candidates(
+            [btn, toggle],
+            [],
+            (165, 150),
+            uia_text_rects=[nearby_text],
+            backup_rects=[cv_blob],
+            priority_rects={btn, toggle},
+        )
+        # Real button and toggle switch must take the top 2 slots ahead of nearby text/CV noise.
+        self.assertEqual(set(merged[:2]), {btn, toggle})
+
     def test_visual_candidates_detects_outline_and_toolbar_icons_not_sentence_chars(self):
         # Light-mode sidebar + toolbar with thin outline icons (magnifier, bell, emoji)
         # alongside a text sentence whose individual letters must NOT be treated as icons.

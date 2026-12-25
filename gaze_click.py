@@ -309,11 +309,16 @@ def _target_window(point, scale):
     return fg_root, fg_rect
 
 
-def _uia_candidates(point, radius, scale, root=None, names=None):
+_BUTTON_TOGGLE_TYPES = {50000, 50002, 50003, 50011, 50013, 50019, 50029}
+
+
+def _uia_candidates(point, radius, scale, root=None, names=None, button_rects=None):
     """Query UI Automation for interactive controls and compact text labels near gaze.
 
     When ``names`` (a dict) is supplied, maps each discovered rect to its UIA Name
     so voice commands and TTS feedback can refer to displayed buttons by label.
+    When ``button_rects`` (a set) is supplied, records rects of explicit buttons and
+    toggle switches so click hints focus on real controls instead of scattered text.
     """
     import comtypes
     import comtypes.client
@@ -339,7 +344,7 @@ def _uia_candidates(point, radius, scale, root=None, names=None):
         cond_all = either(cond, prop(30003, 50020))
 
         cache = ui.CreateCacheRequest()
-        for pid in (30001, 30022, 30010, 30003, 30005):  # BoundingRect, Offscreen, Enabled, ControlType, Name
+        for pid in (30001, 30022, 30010, 30003, 30005, 30041):  # BoundingRect, Offscreen, Enabled, ControlType, Name, IsToggle
             cache.AddProperty(pid)
 
         found = ui.ElementFromHandle(root).FindAllBuildCache(4, cond_all, cache)
@@ -367,6 +372,13 @@ def _uia_candidates(point, radius, scale, root=None, names=None):
                 tier1.append(rect)
                 if names is not None and name and rect not in names:
                     names[rect] = name
+                if button_rects is not None:
+                    try:
+                        is_toggle = bool(el.GetCachedPropertyValue(30041))
+                    except Exception:
+                        is_toggle = False
+                    if is_toggle or el.CachedControlType in _BUTTON_TOGGLE_TYPES:
+                        button_rects.add(rect)
         return tier1, tier2
     except Exception:
         return [], []
@@ -380,33 +392,43 @@ def _is_single_line_row(rect, scale):
 
 
 def merge_candidates(uia_rects, visual_rects, gaze_pt, *, limit=len(KEYS), scale=1.0,
-                     uia_text_rects=(), prefer_rect=None, backup_rects=()):
+                     uia_text_rects=(), prefer_rect=None, backup_rects=(), priority_rects=()):
     """Deduplicate and rank UIA interactive, UIA compact text, and visual
     candidates nearest to gaze_pt, prioritizing targets inside `prefer_rect`.
 
-    `backup_rects` yield to every other source where they overlap, but compete on
-    distance everywhere else. Inside a large picture they stay: nothing else
-    offers a way to click a thumbnail.
+    When `priority_rects` (explicit buttons and toggle switches) are supplied, they
+    are strongly favored over plain text and OpenCV backup blobs so click hints stay
+    focused on real controls rather than scattering across surrounding text.
     """
     big = 96. * scale
     out_penalty = 280. * scale
+    prio_set = set(priority_rects) if priority_rects else set()
 
-    def _rank(r):
+    def _rank(r, prio=0):
         s = score(r, gaze_pt)
         if prefer_rect is not None:
             cx, cy = center(r)
             if not (prefer_rect[0] <= cx <= prefer_rect[2] and prefer_rect[1] <= cy <= prefer_rect[3]):
                 s += out_penalty
+        if prio_set:
+            if r in prio_set:
+                s -= 45. * scale
+            elif prio == 1:  # plain UIA text
+                s += 130. * scale
+            elif prio == 2:  # visual / model box
+                s += 90. * scale
+            elif prio == 3:  # OpenCV backup blob
+                s += 180. * scale
         return s
 
-    # Priority order: 0 = UIA interactive, 1 = UIA compact text, 2 = OpenCV visual.
-    # Within UIA interactive, process single-line clickable rows before tiny
+    # Priority order: 0 = UIA interactive (buttons/toggles first), 1 = UIA compact text, 2 = visual/model, 3 = CV backup.
+    # Within UIA interactive, process explicit buttons/toggles and single-line clickable rows before tiny
     # nested hover/sub-buttons so one session row does not consume 3 badge slots.
-    tagged = ([(0, 0 if _is_single_line_row(r, scale) else 1, r) for r in uia_rects]
+    tagged = ([(0, 0 if (r in prio_set or _is_single_line_row(r, scale)) else 1, r) for r in uia_rects]
               + [(1, 0, r) for r in uia_text_rects]
               + [(2, 0 if r[3] - r[1] <= big else 1, r) for r in visual_rects]
               + [(3, 0, r) for r in backup_rects])
-    tagged.sort(key=lambda item: (item[0], item[1], _rank(item[2])))
+    tagged.sort(key=lambda item: (item[0], item[1], _rank(item[2], item[0])))
     kept = []
     min_center_dist = 20. * scale
     for prio, sub, r in tagged:
@@ -426,8 +448,8 @@ def merge_candidates(uia_rects, visual_rects, gaze_pt, *, limit=len(KEYS), scale
                     break
         if not dup:
             kept.append((prio, sub, r))
-    # Final ranking: nearest to gaze inside prefer_rect first, then outside targets.
-    kept.sort(key=lambda item: _rank(item[2]))
+    # Final ranking: buttons/toggles and nearest to gaze inside prefer_rect first.
+    kept.sort(key=lambda item: _rank(item[2], item[0]))
     return [r for _, _, r in kept[:limit]]
 
 
@@ -668,14 +690,15 @@ def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None
 
     t0 = time.monotonic()
     target_root, prefer_rect = _target_window((gx, gy), scale)
-    uia_res = [[], [], {}]
+    uia_res = [[], [], {}, set()]
     uia_done = threading.Event()
 
     def _run_uia():
         try:
             names = {}
-            t1, t2 = _uia_candidates((gx, gy), radius, scale, root=target_root, names=names)
-            uia_res[0], uia_res[1], uia_res[2] = t1, t2, names
+            btn_rects = set()
+            t1, t2 = _uia_candidates((gx, gy), radius, scale, root=target_root, names=names, button_rects=btn_rects)
+            uia_res[0], uia_res[1], uia_res[2], uia_res[3] = t1, t2, names, btn_rects
         except Exception:
             pass
         finally:
@@ -705,18 +728,30 @@ def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None
 
     remaining = max(0.0, t0 + float(uia_timeout) - time.monotonic())
     uia_done.wait(remaining)
-    uia_interactive, uia_text, uia_names = (uia_res[0], uia_res[1], uia_res[2]) if uia_done.is_set() else ([], [], {})
+    uia_interactive, uia_text, uia_names, uia_buttons = (
+        (uia_res[0], uia_res[1], uia_res[2], uia_res[3]) if uia_done.is_set() else ([], [], {}, set())
+    )
 
     if shot is not None and uia_interactive:
         uia_interactive = filter_invisible_uia(uia_interactive, shot, (x0, y0), scale)
-        uia_interactive = tighten_uia_rects(uia_interactive, shot, (x0, y0), scale)
+        raw_to_tight = {}
+        tightened = tighten_uia_rects(uia_interactive, shot, (x0, y0), scale)
+        for old_r, new_r in zip(uia_interactive, tightened):
+            raw_to_tight[old_r] = new_r
+            if old_r in uia_names and new_r not in uia_names:
+                uia_names[new_r] = uia_names[old_r]
+        uia_buttons = {raw_to_tight.get(r, r) for r in uia_buttons if r in raw_to_tight}
+        uia_interactive = tightened
 
     # OpenCV text/icon finds back up the detector: AetherUI wins where they overlap,
-    # while OmniParser keeps the original equal ranking.
+    # while OmniParser keeps the original equal ranking. When UIA already found several
+    # real buttons/toggles near the gaze, drop noisy OpenCV backup blobs so hints stay
+    # focused on actual buttons and toggle switches.
     backup = isinstance(det, AetherDetector) and bool(omni_boxes)
+    use_backup = vis if (backup and len(uia_buttons) < 4) else ()
     picked = merge_candidates(uia_interactive, omni_boxes if backup else omni_boxes + vis, (gx, gy),
                               limit=limit, scale=scale, uia_text_rects=uia_text, prefer_rect=prefer_rect,
-                              backup_rects=vis if backup else ())
+                              backup_rects=use_backup, priority_rects=uia_buttons)
     if info is not None:
         groups = (("uia", set(uia_interactive)), ("text", set(uia_text)), ("model", set(omni_boxes)))
         labels = [_label_for_rect(r, uia_names) for r in picked]
