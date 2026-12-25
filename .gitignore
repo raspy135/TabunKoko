@@ -13,6 +13,7 @@ ignore_zones.json
 gesture_log.jsonl
 julietta_vlm.npz
 _vlm_bench.npz
+.hakua_memory/
 
 # Downloaded third-party model weights & binaries
 bin/

@@ -2129,7 +2129,9 @@ class Panel(tk.Tk):
                     xy_norm = ((target_xy[0] - x0) / (x1 - x0), (target_xy[1] - y0) / (y1 - y0))
                 else:
                     xy_norm = (0.5, 0.5)
-                self.vlm.observe(crop, intent or "", action_name, xy_norm=xy_norm, key_name=key_name, auto_train_steps=2)
+                self.vlm.observe(crop, intent or "", action_name, xy_norm=xy_norm, key_name=key_name)
+                if self.vlm.last_contradiction is not None:
+                    self.hint_queue.put(("vlm_conflict", self.vlm.last_contradiction))
                 if self.vlm.steps_trained > 0 and self.vlm.steps_trained % 20 == 0:
                     self.vlm.save()
             except Exception:
@@ -2230,6 +2232,11 @@ class Panel(tk.Tk):
             self.result = f"🎤 Type → {arg}"
             self.overlay.show(f"⌨  {arg}", True, None)
             self._speak("入力しました" if self.lang == "ja" else "Typed")
+        elif action == "vlm_consolidate":
+            def _cons():
+                rep = self.vlm.consolidate()
+                self.hint_queue.put(("vlm_consolidated", rep))
+            threading.Thread(target=_cons, daemon=True).start()
         elif action == "vlm_run":
             xy = self._current_focus_xy()
             if xy is not None and self.vlm.available:
@@ -2375,7 +2382,7 @@ class Panel(tk.Tk):
         self.pointer.active = False
         self.pointer.stop.set()
         self.stop.set()
-        self.vlm.save()
+        self.vlm.close()
         self.voice.stop()
         self.guard.stop()
         self.diag.close()
@@ -3293,6 +3300,16 @@ class Panel(tk.Tk):
                 self.result = f"Julietta VLM → {act} ({round(conf * 100)}%, steps={pred.get('steps_trained', 0)})"
                 self.overlay.show(f"🧠 VLM: {act} ({round(conf * 100)}%)", bool(pred.get("executed")), None)
                 self._speak(f"実行しました" if self.lang == "ja" else f"VLM {act}")
+            elif ev[0] == "vlm_conflict":
+                _, conflict = ev
+                kind = conflict.get("kind", "conflict")
+                res_mode = conflict.get("resolution", "")
+                self.result = f"⚠️ hakua-memory {kind} ({res_mode}): {conflict.get('intent', '')}"
+            elif ev[0] == "vlm_consolidated":
+                _, rep = ev
+                self.result = f"🧠 記憶定着完了 (記録{rep.get('observations', 0)}件 / 矛盾{rep.get('contradictions', 0)}件)" if self.lang == "ja" else f"🧠 Memory consolidated ({rep.get('observations', 0)} obs, {rep.get('contradictions', 0)} conflicts)"
+                self.overlay.show("🧠 記憶定着" if self.lang == "ja" else "🧠 Consolidated", True, None)
+                self._speak("記憶を定着しました" if self.lang == "ja" else "Memory consolidated")
             elif ev[0] == "voice_miss":
                 _, spoken_q, n_btns = ev
                 self.result = f"🎤 「{spoken_q}」一致なし (候補{n_btns}件)" if self.lang == "ja" else f"🎤 No button matched '{spoken_q}' ({n_btns} scanned)"

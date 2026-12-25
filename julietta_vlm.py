@@ -27,6 +27,8 @@ import threading
 import time
 import numpy as np
 
+from vlm_memory import DEFAULT_MEMORY_DIR, HakuaVLMMemory
+
 try:
     import julietta as jt
     import julietta.nn as nn
@@ -436,6 +438,7 @@ class RecursiveVLMRuntime:
     def __init__(
         self,
         ckpt_path: str = DEFAULT_CKPT,
+        memory_dir: str = DEFAULT_MEMORY_DIR,
         device: str | None = None,
         d_model: int = 128,
         n_head: int = 4,
@@ -446,10 +449,12 @@ class RecursiveVLMRuntime:
     ):
         self.ckpt_path = ckpt_path
         self.executor = DesktopInputExecutor(dry_run=dry_run_input)
+        self.memory = HakuaVLMMemory(store_dir=memory_dir)
         self.replay: deque[tuple[np.ndarray, np.ndarray, int, np.ndarray, int]] = deque(maxlen=replay_size)
         self._lock = threading.Lock()
         self.steps_trained = 0
         self.last_loss: float | None = None
+        self.last_contradiction: dict | None = None
         self.device = "cpu"
         self.model = None
         self.opt = None
@@ -504,6 +509,15 @@ class RecursiveVLMRuntime:
         with self._lock:
             self.model.save(self.ckpt_path)
 
+    def consolidate(self) -> dict:
+        """Run Ebbinghaus memory consolidation + save VLM weights."""
+        self.save()
+        return self.memory.consolidate()
+
+    def close(self):
+        self.save()
+        self.memory.close()
+
     def observe(
         self,
         crop_rgb: np.ndarray,
@@ -511,18 +525,23 @@ class RecursiveVLMRuntime:
         action_name: str,
         xy_norm: tuple[float, float] = (0.5, 0.5),
         key_name: str = "none",
-        auto_train_steps: int = 2,
+        auto_train_steps: int | None = None,
     ) -> float | None:
-        """Record a demonstration and optionally run recursive online learning steps."""
+        """Record a demonstration in hakua-memory + replay buffer and run recursive online learning."""
         act_id = ACTION_TO_ID.get(action_name, 0)
         key_id = KEY_TO_ID.get(key_name, 0)
         patches = encode_screen_patches(crop_rgb)
         tokens = encode_text_tokens(intent)
         xy = np.array([max(0.0, min(1.0, float(xy_norm[0]))), max(0.0, min(1.0, float(xy_norm[1])))], dtype=np.float32)
+
+        mem_res = self.memory.record_action(intent, action_name, key_name=key_name, xy_norm=(float(xy[0]), float(xy[1])), ok=True)
+        self.last_contradiction = mem_res["contradiction"]
+        steps = mem_res["recommended_train_steps"] if auto_train_steps is None else int(auto_train_steps)
+
         with self._lock:
             self.replay.append((patches, tokens, act_id, xy, key_id))
-        if auto_train_steps > 0 and self.available:
-            return self.train_steps(n_steps=auto_train_steps)
+        if steps > 0 and self.available:
+            return self.train_steps(n_steps=steps)
         return None
 
     def observe_async(self, crop_rgb, intent, action_name, xy_norm=(0.5, 0.5), key_name="none", auto_train_steps=2):
@@ -593,15 +612,18 @@ class RecursiveVLMRuntime:
                 xy = pred_xy.numpy()[0]
         act_id = int(np.argmax(act_probs))
         key_id = int(np.argmax(key_probs))
+        xy_out = (round(float(xy[0]), 3), round(float(xy[1]), 3))
+        mem_conflict = self.memory.check_contradiction(intent, ACTIONS[act_id], key_name=KEY_VOCAB[key_id], xy_norm=xy_out)
         return {
             "action": ACTIONS[act_id],
             "confidence": round(float(act_probs[act_id]), 3),
-            "xy_norm": (round(float(xy[0]), 3), round(float(xy[1]), 3)),
+            "xy_norm": xy_out,
             "key": KEY_VOCAB[key_id],
             "key_confidence": round(float(key_probs[key_id]), 3),
             "device": self.device,
             "steps_trained": self.steps_trained,
             "last_loss": None if self.last_loss is None else round(self.last_loss, 4),
+            "memory_contradiction": mem_conflict,
         }
 
     def predict_and_execute(self, center_xy: tuple[float, float], intent: str = "", half_size: int = 120) -> dict:

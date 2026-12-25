@@ -60,7 +60,7 @@ class TestJuliettaRecursiveVLM(unittest.TestCase):
     def test_recursive_online_training_and_checkpoint_roundtrip(self):
         with tempfile.TemporaryDirectory(prefix="tk_vlm_test_") as tmp:
             ckpt = os.path.join(tmp, "vlm.npz")
-            rt = RecursiveVLMRuntime(ckpt_path=ckpt, d_model=64, n_head=4, n_recursions=3, lr=2e-3, dry_run_input=True)
+            rt = RecursiveVLMRuntime(ckpt_path=ckpt, memory_dir=os.path.join(tmp, "mem1"), d_model=64, n_head=4, n_recursions=3, lr=2e-3, dry_run_input=True)
             self.assertTrue(rt.available)
 
             img_click = np.zeros((CROP_SIZE, CROP_SIZE, 3), dtype=np.uint8)
@@ -84,12 +84,58 @@ class TestJuliettaRecursiveVLM(unittest.TestCase):
             # Save & reload checkpoint into a fresh runtime and confirm predictions persist.
             rt.save()
             self.assertTrue(os.path.isfile(ckpt))
-            rt2 = RecursiveVLMRuntime(ckpt_path=ckpt, d_model=64, n_head=4, n_recursions=3, dry_run_input=True)
+            rt2 = RecursiveVLMRuntime(ckpt_path=ckpt, memory_dir=os.path.join(tmp, "mem2"), d_model=64, n_head=4, n_recursions=3, dry_run_input=True)
             pred_c2 = rt2.predict(img_click, "保存")
             pred_k2 = rt2.predict(img_copy, "コピー")
             self.assertEqual(pred_c2["action"], "click")
             self.assertEqual(pred_k2["action"], "hotkey")
             self.assertEqual(pred_k2["key"], "copy")
+            rt.close()
+            rt2.close()
+
+
+class TestHakuaMemoryConsolidationAndContradiction(unittest.TestCase):
+    def test_ebbinghaus_consolidation_and_contradiction_detection(self):
+        from vlm_memory import HAKUA_AVAILABLE, HakuaVLMMemory
+        with tempfile.TemporaryDirectory(prefix="tk_hakua_test_") as tmp:
+            mem = HakuaVLMMemory(store_dir=tmp, consolidate_every=50)
+            # Reinforce "保存" -> click at (0.25, 0.25) twice
+            r1 = mem.record_action("保存", "click", xy_norm=(0.25, 0.25))
+            r2 = mem.record_action("保存", "click", xy_norm=(0.26, 0.24))
+            self.assertIsNone(r1["contradiction"])
+            self.assertIsNone(r2["contradiction"])
+
+            # Single conflicting action -> detected as action_conflict and downweighted
+            r3 = mem.record_action("保存", "right_click", xy_norm=(0.25, 0.25))
+            self.assertIsNotNone(r3["contradiction"])
+            self.assertEqual(r3["contradiction"]["kind"], "action_conflict")
+            self.assertEqual(r3["contradiction"]["resolution"], "downweight")
+            self.assertEqual(r3["recommended_train_steps"], 1)
+
+            # Spatial conflict on same click action far away
+            r4 = mem.record_action("保存", "click", xy_norm=(0.90, 0.90))
+            self.assertIsNotNone(r4["contradiction"])
+            self.assertEqual(r4["contradiction"]["kind"], "spatial_conflict")
+
+            # Repeated right_click supersedes old habit with stronger training
+            r5 = mem.record_action("保存", "right_click", xy_norm=(0.25, 0.25))
+            self.assertIsNotNone(r5["contradiction"])
+            self.assertEqual(r5["contradiction"]["resolution"], "supersede")
+            self.assertEqual(r5["recommended_train_steps"], 4)
+
+            # Consolidation (sleep cycle) and recall
+            rep = mem.consolidate()
+            self.assertEqual(rep["observations"], 5)
+            self.assertGreaterEqual(rep["contradictions"], 3)
+            if HAKUA_AVAILABLE:
+                self.assertTrue(mem.available)
+                hits = mem.recall_intent("保存")
+                self.assertTrue(len(hits) >= 1)
+            mem.close()
+
+    def test_voice_consolidate_command(self):
+        self.assertEqual(parse_voice_command("記憶定着。"), ("vlm_consolidate", None))
+        self.assertEqual(parse_voice_command("記憶整理"), ("vlm_consolidate", None))
 
 
 if __name__ == "__main__":

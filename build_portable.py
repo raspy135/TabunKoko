@@ -38,6 +38,7 @@ APP_FILES = (
     "mp_loader.py",
     "voice_bridge.py",
     "julietta_vlm.py",
+    "vlm_memory.py",
 )
 
 # Exact runtime packages (keeps MediaPipe, OpenCV, DirectML ORT, Pillow, MSS, Comtypes)

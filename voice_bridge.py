@@ -757,6 +757,9 @@ def parse_voice_command(
     if m_type and m_type.group(1).strip():
         return ("type_text", m_type.group(1).strip())
 
+    if any(k in norm for k in ("記憶定着", "きおくていちゃく", "記憶整理", "きおくせいり", "スリープ", "consolidate")):
+        return ("vlm_consolidate", None)
+
     if any(k in norm for k in ("おまかせ", "自動操作", "じどうそうさ", "vlm", "ブイエルエム", "ぶいえるえむ")):
         return ("vlm_run", stripped_raw)
 

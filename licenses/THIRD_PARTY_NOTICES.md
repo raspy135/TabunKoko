@@ -77,6 +77,13 @@ The authors of these works do not endorse TabunKoko and are not connected with i
 - Optional Python package; not bundled in the repository. When absent, `julietta_vlm.py` still provides the Win32 keyboard/mouse executor and skips VLM training/inference cleanly.
 - 任意の Python パッケージ（MIT ライセンス・リポジトリ非同梱）。未導入時は VLM 学習・推論をスキップして通常動作します。
 
+### hakua-memory (optional Ebbinghaus memory consolidation & contradiction detection)
+
+- Source: https://github.com/zapabob/hakua-memory (`pip install hakua-memory`)
+- License: MIT License
+- Optional Python package; not bundled in the repository. When absent, `vlm_memory.py` falls back to lightweight in-memory contradiction tracking without SQLite persistence.
+- 任意の Python パッケージ（MIT ライセンス・リポジトリ非同梱）。未導入時は軽量なインメモリ矛盾検出のみで動作します。
+
 ## Software / ソフトウェア
 
 The Windows ZIP contains Python 3.11 (`python/LICENSE.txt`), Tcl/Tk (`python/tcl/tk8.6/license.terms`) and the
