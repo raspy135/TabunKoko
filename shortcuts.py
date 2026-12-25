@@ -1313,7 +1313,12 @@ class Panel(tk.Tk):
         self.voice_cmd_on = saved["voice_cmd_on"]
         self.vlm_learn_on = saved["vlm_learn_on"]
         self.voice_queue = queue.Queue()
-        self.voice = VoiceBridge(on_transcript=self.voice_queue.put, tts_on=self.voice_tts_on, cmd_on=self.voice_cmd_on)
+        self.voice = VoiceBridge(
+            on_transcript=self.voice_queue.put,
+            tts_on=self.voice_tts_on,
+            cmd_on=self.voice_cmd_on,
+            on_status=lambda st: self.hint_queue.put(("voice_state", st)),
+        )
         self.vlm = RecursiveVLMRuntime()
         self.cam_res = saved["cam_res"]
         self.cam_reload = threading.Event()
@@ -2215,6 +2220,7 @@ class Panel(tk.Tk):
                         if self.lang == "ja" else arg)
         elif action == "key_action" and arg:
             xy = self._current_focus_xy()
+            release_modifiers()
             self.vlm.executor.execute("hotkey", key_name=arg)
             self._vlm_observe(xy, transcript, "hotkey", key_name=arg)
             self.result = f"🎤 Key → {arg}"
@@ -2227,6 +2233,7 @@ class Panel(tk.Tk):
             }.get(arg, arg))
         elif action == "type_text" and arg:
             xy = self._current_focus_xy()
+            release_modifiers()
             self.vlm.executor.type_text(arg)
             self._vlm_observe(xy, arg, "type_text")
             self.result = f"🎤 Type → {arg}"
@@ -3281,6 +3288,12 @@ class Panel(tk.Tk):
                 if ev[1] == self.hint_seq:
                     self.result = f"{self.t('other_screen')} · {self.t('other_screen_tip')}"
                     self.overlay.notice(self.t("other_screen"), self.t("other_screen_tip"))
+            elif ev[0] == "voice_state":
+                _, st = ev
+                if st == "listening":
+                    self.result = "🎤 録音中…" if self.lang == "ja" else "🎤 Listening…"
+                elif st == "transcribing":
+                    self.result = "🎤 認識中 (irodori listen)…" if self.lang == "ja" else "🎤 Transcribing…"
             elif ev[0] == "voice_btn":
                 _, btn_label, btn_rect = ev
                 target_pt = center(btn_rect)

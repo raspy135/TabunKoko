@@ -914,8 +914,10 @@ class SpeechCommandListener:
         vad_model: str = DEFAULT_VAD_MODEL,
         threads: int = 4,
         is_muted=None,
+        on_status=None,
     ):
         self.on_transcript = on_transcript
+        self.on_status = on_status
         self.speech_exe = speech_exe if speech_exe is not None else find_speech_exe()
         self.say_exe = say_exe if say_exe is not None else find_irodori_say()
         self.asr_model_path = asr_model_path if asr_model_path is not None else find_asr_model()
@@ -926,6 +928,8 @@ class SpeechCommandListener:
         self._stop = threading.Event()
         self._proc: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
+        self._stt_q: queue.Queue[bytes | None] = queue.Queue(maxsize=4)
+        self._stt_thread: threading.Thread | None = None
         self.running = False
         self.backend = "irodori-cpu-say listen" if self.uses_irodori_listen else "speech.cpp live"
         self.last_error: str | None = None
@@ -957,6 +961,10 @@ class SpeechCommandListener:
 
     def stop(self):
         self._stop.set()
+        try:
+            self._stt_q.put_nowait(None)
+        except queue.Full:
+            pass
         proc, self._proc = self._proc, None
         if proc is not None:
             try:
@@ -968,6 +976,30 @@ class SpeechCommandListener:
                 except Exception:
                     pass
         self.running = False
+
+    def _emit_status(self, state: str):
+        if self.on_status is not None:
+            try:
+                self.on_status(state)
+            except Exception:
+                pass
+
+    def _stt_worker_loop(self):
+        while not self._stop.is_set():
+            try:
+                pcm_copy = self._stt_q.get(timeout=0.3)
+            except queue.Empty:
+                continue
+            if pcm_copy is None or self._stop.is_set():
+                break
+            self._emit_status("transcribing")
+            text = self._transcribe_with_irodori_listen(pcm_copy)
+            self._emit_status("idle")
+            if text and not self._stop.is_set():
+                try:
+                    self.on_transcript(text)
+                except Exception:
+                    pass
 
     def _transcribe_with_irodori_listen(self, pcm_bytes: bytes) -> str:
         wav_bytes = pcm16_to_wav_bytes(pcm_bytes, sample_rate=16000, channels=1)
@@ -1007,21 +1039,26 @@ class SpeechCommandListener:
             return
         self.running = True
         self.last_error = None
+        self._stt_thread = threading.Thread(target=self._stt_worker_loop, name="IrodoriSTTWorker", daemon=True)
+        self._stt_thread.start()
         pre_roll: deque[bytes] = deque(maxlen=3)
         utterance = bytearray()
         in_speech = False
         speech_chunks = 0
         silence_chunks = 0
-        rms_thresh = 0.015
+        noise_floor = 0.008
+        warmup = 4
         try:
             while not self._stop.is_set():
                 chunks = mic.read_ready_chunks()
                 if not chunks:
-                    time.sleep(0.03)
+                    time.sleep(0.025)
                     continue
                 muted = bool(self.is_muted is not None and self.is_muted())
                 for ch in chunks:
                     if muted:
+                        if in_speech:
+                            self._emit_status("idle")
                         in_speech = False
                         utterance.clear()
                         pre_roll.clear()
@@ -1029,35 +1066,45 @@ class SpeechCommandListener:
                         silence_chunks = 0
                         continue
                     rms = _pcm16_rms(ch)
+                    if warmup > 0:
+                        noise_floor = rms if warmup == 4 else (0.7 * noise_floor + 0.3 * rms)
+                        warmup -= 1
+                        pre_roll.append(ch)
+                        continue
+                    start_thresh = max(0.012, noise_floor * 1.85)
+                    keep_thresh = max(0.009, noise_floor * 1.40)
                     if not in_speech:
                         pre_roll.append(ch)
-                        if rms >= rms_thresh:
+                        if rms >= start_thresh:
                             in_speech = True
+                            self._emit_status("listening")
                             utterance.clear()
                             for p in pre_roll:
                                 utterance.extend(p)
                             speech_chunks = 1
                             silence_chunks = 0
+                        else:
+                            noise_floor = 0.90 * noise_floor + 0.10 * min(rms, 0.03)
                     else:
                         utterance.extend(ch)
-                        if rms >= rms_thresh * 0.7:
+                        if rms >= keep_thresh:
                             speech_chunks += 1
                             silence_chunks = 0
                         else:
                             silence_chunks += 1
-                        # End utterance after 0.5s silence or 7.0s max length
-                        if silence_chunks >= 5 or len(utterance) >= 16000 * 2 * 7:
+                        # End utterance after 0.4s silence or 5.0s max length
+                        if silence_chunks >= 4 or len(utterance) >= 16000 * 2 * 5:
                             pcm_copy = bytes(utterance)
                             in_speech = False
                             utterance.clear()
                             pre_roll.clear()
                             if speech_chunks >= 2:
-                                text = self._transcribe_with_irodori_listen(pcm_copy)
-                                if text and not self._stop.is_set():
-                                    try:
-                                        self.on_transcript(text)
-                                    except Exception:
-                                        pass
+                                try:
+                                    self._stt_q.put_nowait(pcm_copy)
+                                except queue.Full:
+                                    pass
+                            else:
+                                self._emit_status("idle")
                             speech_chunks = 0
                             silence_chunks = 0
         except Exception as exc:
@@ -1127,7 +1174,7 @@ class SpeechCommandListener:
 class VoiceBridge:
     """Unified facade combining ``IrodoriCPUTTS``, ``SpeechCppOracle``, and ``SpeechCommandListener``."""
 
-    def __init__(self, on_transcript=None, tts_on: bool = True, cmd_on: bool = True):
+    def __init__(self, on_transcript=None, tts_on: bool = True, cmd_on: bool = True, on_status=None):
         self.tts = IrodoriCPUTTS()
         self.oracle = SpeechCppOracle(speech_exe=self.tts.speech_exe, tts_model=self.tts.model_path)
         self.listener = SpeechCommandListener(
@@ -1136,6 +1183,7 @@ class VoiceBridge:
             say_exe=self.oracle.say_exe,
             asr_model_path=self.oracle.asr_model_path,
             is_muted=lambda: self.tts.is_speaking,
+            on_status=on_status,
         )
         self.tts_on = bool(tts_on)
         self.cmd_on = bool(cmd_on)
