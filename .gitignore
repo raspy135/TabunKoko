@@ -12,8 +12,11 @@ settings.json
 ignore_zones.json
 gesture_log.jsonl
 
-# Downloaded third-party model weights
+# Downloaded third-party model weights & binaries
+bin/
+python/
 models/*.onnx
+models/*.gguf
 models/*/
 models/*.mnn
 models/*.pt

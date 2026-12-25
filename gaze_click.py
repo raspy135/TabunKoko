@@ -309,8 +309,12 @@ def _target_window(point, scale):
     return fg_root, fg_rect
 
 
-def _uia_candidates(point, radius, scale, root=None):
-    """Query UI Automation for interactive controls and compact text labels near gaze."""
+def _uia_candidates(point, radius, scale, root=None, names=None):
+    """Query UI Automation for interactive controls and compact text labels near gaze.
+
+    When ``names`` (a dict) is supplied, maps each discovered rect to its UIA Name
+    so voice commands and TTS feedback can refer to displayed buttons by label.
+    """
     import comtypes
     import comtypes.client
 
@@ -353,12 +357,16 @@ def _uia_candidates(point, radius, scale, root=None):
             rect = (int(b.left), int(b.top), int(b.right), int(b.bottom))
             if gap(rect, point) > radius:
                 continue
+            name = (el.CachedName or "").strip()
             if el.CachedControlType == 50020:  # UIA_TextControlTypeId
-                name = (el.CachedName or "").strip()
                 if name and bw <= text_max_w and bh <= text_max_h:
                     tier2.append(rect)
+                    if names is not None and rect not in names:
+                        names[rect] = name
             else:
                 tier1.append(rect)
+                if names is not None and name and rect not in names:
+                    names[rect] = name
         return tier1, tier2
     except Exception:
         return [], []
@@ -660,13 +668,14 @@ def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None
 
     t0 = time.monotonic()
     target_root, prefer_rect = _target_window((gx, gy), scale)
-    uia_res = [[], []]
+    uia_res = [[], [], {}]
     uia_done = threading.Event()
 
     def _run_uia():
         try:
-            t1, t2 = _uia_candidates((gx, gy), radius, scale, root=target_root)
-            uia_res[0], uia_res[1] = t1, t2
+            names = {}
+            t1, t2 = _uia_candidates((gx, gy), radius, scale, root=target_root, names=names)
+            uia_res[0], uia_res[1], uia_res[2] = t1, t2, names
         except Exception:
             pass
         finally:
@@ -696,7 +705,7 @@ def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None
 
     remaining = max(0.0, t0 + float(uia_timeout) - time.monotonic())
     uia_done.wait(remaining)
-    uia_interactive, uia_text = (uia_res[0], uia_res[1]) if uia_done.is_set() else ([], [])
+    uia_interactive, uia_text, uia_names = (uia_res[0], uia_res[1], uia_res[2]) if uia_done.is_set() else ([], [], {})
 
     if shot is not None and uia_interactive:
         uia_interactive = filter_invisible_uia(uia_interactive, shot, (x0, y0), scale)
@@ -710,10 +719,88 @@ def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None
                               backup_rects=vis if backup else ())
     if info is not None:
         groups = (("uia", set(uia_interactive)), ("text", set(uia_text)), ("model", set(omni_boxes)))
+        labels = [_label_for_rect(r, uia_names) for r in picked]
         info.update(det="aether" if isinstance(det, AetherDetector) else "omni",
                     ms=round((time.monotonic() - t0) * 1000), uia_ok=uia_done.is_set(),
-                    src=[next((name for name, rects in groups if r in rects), "cv") for r in picked])
+                    src=[next((name for name, rects in groups if r in rects), "cv") for r in picked],
+                    labels=labels)
     return picked
+
+
+def _label_for_rect(rect, uia_names):
+    """Find the best UIA label for ``rect`` (exact hit or highest-IoU overlap)."""
+    if not uia_names:
+        return ""
+    if rect in uia_names:
+        return uia_names[rect]
+    best_score, best_name = 0.25, ""
+    for u_rect, u_name in uia_names.items():
+        if not u_name:
+            continue
+        score = max(_iou(rect, u_rect), 0.5 if (_contains_mostly(u_rect, rect) or _contains_mostly(rect, u_rect)) else 0.0)
+        if score > best_score:
+            best_score, best_name = score, u_name
+    return best_name
+
+
+def find_foreground_buttons(hwnd=None, gaze_pt=None, limit=80):
+    """Return ``[(label, rect), ...]`` for visible clickable controls in the active window.
+
+    Used by STT voice commands so the user can speak a displayed button's label directly.
+    """
+    import comtypes
+    import comtypes.client
+
+    root = hwnd or user.GetForegroundWindow()
+    if root:
+        root = user.GetAncestor(root, 2) or root
+    if not root:
+        return []
+    comtypes.CoInitialize()
+    try:
+        module = comtypes.client.GetModule("UIAutomationCore.dll")
+        ui = comtypes.client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
+        prop, either = ui.CreatePropertyCondition, ui.CreateOrCondition
+
+        cond = prop(30031, True)  # IsInvokePatternAvailable
+        for pid in (30041, 30036, 30028):
+            cond = either(cond, prop(pid, True))
+        for ctrl in (50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50019, 50024, 50029):
+            cond = either(cond, prop(30003, ctrl))
+
+        cache = ui.CreateCacheRequest()
+        for pid in (30001, 30022, 30010, 30005):  # BoundingRect, Offscreen, Enabled, Name
+            cache.AddProperty(pid)
+
+        found = ui.ElementFromHandle(root).FindAllBuildCache(4, cond, cache)
+        out = []
+        seen = set()
+        for i in range(found.Length):
+            el = found.GetElement(i)
+            if el.CachedIsOffscreen or not el.CachedIsEnabled:
+                continue
+            name = (el.CachedName or "").strip()
+            if not name:
+                continue
+            b = el.CachedBoundingRectangle
+            bw, bh = b.right - b.left, b.bottom - b.top
+            if bw < 8 or bh < 8 or bw > 900 or bh > 240:
+                continue
+            rect = (int(b.left), int(b.top), int(b.right), int(b.bottom))
+            key = (name, rect)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((name, rect))
+            if len(out) >= limit:
+                break
+        if gaze_pt is not None:
+            out.sort(key=lambda item: gap(item[1], gaze_pt))
+        return out
+    except Exception:
+        return []
+    finally:
+        comtypes.CoUninitialize()
 
 
 def release_modifiers():

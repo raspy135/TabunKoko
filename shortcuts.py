@@ -15,7 +15,9 @@ from diag_log import DiagLogger
 from engine import palm_dorsal, pinch_gap
 from focus_actions import FocusActions, WindowTrail, swipe_preview, user
 from gaze_click import (AUTO_TIMEOUT, KEYS, CandidateOverlay, HotkeyCapture,
-                        VALID_DETECTORS, available_detectors, find_candidates, release_modifiers, ui_detector, use_detector)
+                        VALID_DETECTORS, available_detectors, find_candidates,
+                        find_foreground_buttons, release_modifiers, ui_detector, use_detector)
+from voice_bridge import VoiceBridge, match_button_label, parse_voice_command
 from i18n import VALID_LANGS, resolve_lang, tr
 from overlay import Overlay
 from pointer import GazePointer, HandNudge, center
@@ -548,6 +550,8 @@ DEFAULT_SETTINGS = {
     "use_gpu_on": True,
     "detector": "aether",
     "zone_mode": "block",
+    "voice_tts_on": True,
+    "voice_cmd_on": True,
 }
 VALID_CAM_RES = ("auto", "1080p", "720p", "480p")
 VALID_ZONE_MODES = ("block", "palm")
@@ -583,7 +587,7 @@ def load_settings(path=SETTINGS_STORE):
             return cfg
         if raw.get("side") in ("Right", "Left"):
             cfg["side"] = raw["side"]
-        for key in ("swipe_on", "pointer_hand_on", "spatial_switch_on", "show_video_on", "click_hints_on", "park_after_click", "palm_only_on", "debug_log_on", "use_gpu_on"):
+        for key in ("swipe_on", "pointer_hand_on", "spatial_switch_on", "show_video_on", "click_hints_on", "park_after_click", "palm_only_on", "debug_log_on", "use_gpu_on", "voice_tts_on", "voice_cmd_on"):
             if key in raw and isinstance(raw[key], bool):
                 cfg[key] = raw[key]
         if "hint_vk" in raw and isinstance(raw["hint_vk"], int):
@@ -1303,6 +1307,10 @@ class Panel(tk.Tk):
         self.lang_pref = saved["lang"]
         self.lang = resolve_lang(self.lang_pref)
         self.debug_log_on = saved["debug_log_on"]
+        self.voice_tts_on = saved["voice_tts_on"]
+        self.voice_cmd_on = saved["voice_cmd_on"]
+        self.voice_queue = queue.Queue()
+        self.voice = VoiceBridge(on_transcript=self.voice_queue.put, tts_on=self.voice_tts_on, cmd_on=self.voice_cmd_on)
         self.cam_res = saved["cam_res"]
         self.cam_reload = threading.Event()
         self.diag = DiagLogger(enabled=self.debug_log_on)
@@ -1417,6 +1425,18 @@ class Panel(tk.Tk):
                                        variant="keycap", bg=BG, padx=12, pady=5, radius=7,
                                        font=ui_font(9, "bold", mono=True))
         self.hint_key_btn.pack(side="right")
+
+        r_tts = tk.Frame(body, bg=BG)
+        r_tts.pack(fill="x", pady=(0, 10))
+        _lbl(r_tts, "lbl_voice_tts", font=ui_font(10), bg=BG, fg=TEXT).pack(side="left")
+        self.voice_tts_switch = ToggleSwitch(r_tts, value=self.voice_tts_on, command=self.toggle_voice_tts, bg=BG)
+        self.voice_tts_switch.pack(side="right")
+
+        r_vcmd = tk.Frame(body, bg=BG)
+        r_vcmd.pack(fill="x", pady=(0, 10))
+        _lbl(r_vcmd, "lbl_voice_cmd", font=ui_font(10), bg=BG, fg=TEXT).pack(side="left")
+        self.voice_cmd_switch = ToggleSwitch(r_vcmd, value=self.voice_cmd_on, command=self.toggle_voice_cmd, bg=BG)
+        self.voice_cmd_switch.pack(side="right")
 
     def _build_settings_window(self):
         win = tk.Toplevel(self)
@@ -1897,6 +1917,8 @@ class Panel(tk.Tk):
             "use_gpu_on": self.use_gpu_on,
             "detector": self.detector,
             "zone_mode": self.zone_mode,
+            "voice_tts_on": self.voice_tts_on,
+            "voice_cmd_on": self.voice_cmd_on,
         })
 
     def choose_zone_mode(self, mode_id):
@@ -2052,6 +2074,92 @@ class Panel(tk.Tk):
         self.result = self.t("msg_palm_on" if self.palm_only_on else "msg_palm_off")
         self._save_settings()
 
+    def _speak(self, text, interrupt=True):
+        if self.voice_tts_on and self.voice is not None:
+            self.voice.speak(text, interrupt=interrupt)
+
+    def toggle_voice_tts(self):
+        self.voice_tts_on = bool(self.voice_tts_switch.get())
+        self.voice.set_tts_enabled(self.voice_tts_on)
+        self.result = self.t("msg_voice_tts_on" if self.voice_tts_on else "msg_voice_tts_off")
+        self._save_settings()
+        if self.voice_tts_on:
+            self._speak("音声フィードバックオン" if self.lang == "ja" else "Voice feedback on")
+
+    def toggle_voice_cmd(self):
+        self.voice_cmd_on = bool(self.voice_cmd_switch.get())
+        self.voice.set_cmd_enabled(self.voice_cmd_on)
+        self.result = self.t("msg_voice_cmd_on" if self.voice_cmd_on else "msg_voice_cmd_off")
+        self._save_settings()
+        if self.voice_tts_on:
+            self._speak(("音声操作オン" if self.voice_cmd_on else "音声操作オフ") if self.lang == "ja"
+                        else ("Voice commands on" if self.voice_cmd_on else "Voice commands off"))
+
+    def _trigger_gaze_hints(self, source_label=None):
+        hk_name = source_label or vk_label(self.hint_vk)
+        self.overlay.hide_notice()
+        rescan = self.hint_mode is not None or self.hint_gaze_req or self.hint_busy
+        if rescan:
+            self.close_hints()
+        if not self.camera_ready and self.gaze_ready:
+            self.result = self.t("no_camera")
+            self.overlay.notice(self.t("no_camera"), self.t("no_camera_tip"))
+        elif self.gaze_ready:
+            self.hint_no_face = 0
+            self.hint_gaze_req = True
+            self.hint_gaze_since = time.monotonic()
+            self.result = f"{hk_name}: rescanning targets…" if rescan else f"{hk_name}: scanning targets near gaze…"
+        else:
+            pt = wintypes.POINT()
+            if user.GetCursorPos(ctypes.byref(pt)):
+                self.start_hint_search((float(pt.x), float(pt.y)))
+                self.result = f"{hk_name}: calibrate gaze to target by eye (using cursor)"
+
+    def _click_button_by_voice(self, query):
+        fg = user.GetForegroundWindow()
+        gaze_pt = self.test_gaze_pt
+        if gaze_pt is None:
+            pt = wintypes.POINT()
+            if user.GetCursorPos(ctypes.byref(pt)):
+                gaze_pt = (float(pt.x), float(pt.y))
+        def worker():
+            buttons = find_foreground_buttons(hwnd=fg, gaze_pt=gaze_pt)
+            hit = match_button_label(query, buttons, require_explicit_for_short=True)
+            if hit is not None:
+                _, label, rect, _score = hit
+                self.hint_queue.put(("voice_btn", label, rect))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _handle_voice_transcript(self, transcript):
+        active_keys = [k for k, _ in self.hint_mode["items"]] if self.hint_mode is not None else None
+        active_labels = self.hint_mode.get("labels") if self.hint_mode is not None else None
+        cmd = parse_voice_command(transcript, active_hint_keys=active_keys, active_hint_labels=active_labels)
+        if cmd is None:
+            return
+        action, arg = cmd
+        if action == "hints":
+            if self.click_hints_on:
+                self._trigger_gaze_hints("STT")
+        elif action == "pick" and self.hint_mode is not None:
+            self.hint_queue.put(("key", self.hint_seq, arg))
+        elif action == "cancel":
+            if self.hint_mode is not None or self.hint_gaze_req or self.hint_busy:
+                self.close_hints("Click hints canceled")
+                self._speak("キャンセル" if self.lang == "ja" else "Canceled")
+            elif self.testing_gaze:
+                self.toggle_test_gaze(False)
+                self.result = "Gaze test stopped"
+        elif action == "switch" and arg in ("left", "right"):
+            if self.commands.empty():
+                self.commands.put_nowait((self.epoch, ("voice", arg), user.GetForegroundWindow(), time.monotonic()))
+        elif action == "field":
+            if self.commands.empty():
+                self.commands.put_nowait((self.epoch, ("voice", "field"), user.GetForegroundWindow(), time.monotonic()))
+        elif action == "gesture_toggle":
+            self.switch()
+        elif action == "button" and arg:
+            self._click_button_by_voice(arg)
+
     def close_hints(self, message=None):
         self.hint_seq += 1
         self.hint_gaze_req = False
@@ -2187,6 +2295,7 @@ class Panel(tk.Tk):
         self.pointer.active = False
         self.pointer.stop.set()
         self.stop.set()
+        self.voice.stop()
         self.guard.stop()
         self.diag.close()
         self.destroy()
@@ -2204,6 +2313,8 @@ class Panel(tk.Tk):
             self.overlay.cursor(None)
             self.overlay.swipe_hints(None, None)
         self.result = self.t("msg_gesture_on" if self.enabled else "msg_gesture_off")
+        self._speak(("ジェスチャーオン" if self.enabled else "ジェスチャーオフ") if self.lang == "ja"
+                    else ("Gestures on" if self.enabled else "Gestures off"))
         self._refresh_run_state()
 
     def _open_camera(self, cv2):
@@ -2976,14 +3087,20 @@ class Panel(tk.Tk):
                 except queue.Empty:
                     continue
                 def valid():
-                    return (self.enabled or cmd == "test") and self.epoch == epoch and time.monotonic()-issued < 2
+                    is_voice = isinstance(cmd, tuple) and cmd[0] == "voice"
+                    return (self.enabled or cmd == "test" or is_voice) and self.epoch == epoch and time.monotonic()-issued < 2
                 if valid() and hwnd:
                     try:
                         if session != epoch or cmd == "test":
                             actions.trail = WindowTrail()
                             self.trail_ref = actions.trail
                             session = None if cmd == "test" else epoch
-                        if isinstance(cmd, tuple) and cmd[0] == "activate":
+                        if isinstance(cmd, tuple) and cmd[0] == "voice":
+                            sub = cmd[1]
+                            name = {"left": "Voice left", "right": "Voice right", "field": "Voice field"}.get(sub, "Voice")
+                            arrow = {"left": "←  ", "right": "→  "}.get(sub, "")
+                            text, rect, ok = actions.run(sub, hwnd, valid)
+                        elif isinstance(cmd, tuple) and cmd[0] == "activate":
                             name, arrow = "App list", "→  "
                             text, rect, ok = actions.run(cmd, hwnd, valid)
                         elif isinstance(cmd, tuple) and cmd[0] == "spatial":
@@ -3002,6 +3119,9 @@ class Panel(tk.Tk):
                         self.trail_rev += 1
                         self.result = name + " → " + text
                         self.visuals.put((arrow + text, ok, rect))
+                        if ok and text:
+                            short = text[:28]
+                            self._speak(f"{short}" if self.lang == "ja" else short)
                     except Exception:
                         self.result = "Action unavailable in this window"
                         self.visuals.put((self.result, False, None))
@@ -3063,41 +3183,39 @@ class Panel(tk.Tk):
             hk_down = bool(hk_state & 0x8000)
             hk_pressed = self.click_hints_on and not self.hint_key_down and bool(hk_state & 0x8001)
             if hk_pressed:
-                self.overlay.hide_notice()
-                # Pressing hotkey again while hints are open immediately rescans at your new gaze.
-                rescan = self.hint_mode is not None or self.hint_gaze_req or self.hint_busy
-                if rescan:
-                    self.close_hints()
-                if not self.camera_ready and self.gaze_ready:
-                    self.result = self.t("no_camera")
-                    self.overlay.notice(self.t("no_camera"), self.t("no_camera_tip"))
-                elif self.gaze_ready:
-                    self.hint_no_face = 0
-                    self.hint_gaze_req = True
-                    self.hint_gaze_since = time.monotonic()
-                    self.result = f"{hk_name}: rescanning targets…" if rescan else f"{hk_name}: scanning targets near gaze…"
-                else:
-                    pt = wintypes.POINT()
-                    if user.GetCursorPos(ctypes.byref(pt)):
-                        self.start_hint_search((float(pt.x), float(pt.y)))
-                        self.result = f"{hk_name}: calibrate gaze to target by eye (using cursor)"
+                self._trigger_gaze_hints(hk_name)
             self.hint_key_down = hk_down
+        while not self.voice_queue.empty():
+            self._handle_voice_transcript(self.voice_queue.get_nowait())
         while not self.hint_queue.empty():
             ev = self.hint_queue.get_nowait()
             if ev[0] == "elsewhere":
                 if ev[1] == self.hint_seq:
                     self.result = f"{self.t('other_screen')} · {self.t('other_screen_tip')}"
                     self.overlay.notice(self.t("other_screen"), self.t("other_screen_tip"))
+            elif ev[0] == "voice_btn":
+                _, btn_label, btn_rect = ev
+                target_pt = center(btn_rect)
+                release_modifiers()
+                self.own_click_at = time.monotonic()
+                click_at(*target_pt)
+                if self.park_cursor_on:
+                    self.after(60, lambda p=target_pt: self._park_cursor_after_click(p))
+                self.result = f"STT → clicked {btn_label}"
+                self.overlay.show(f"🎤  {btn_label}", True, btn_rect)
+                self._speak(f"{btn_label[:20]}を押しました" if self.lang == "ja" else f"Clicked {btn_label[:20]}")
             elif ev[0] == "ready":
                 _, ev_seq, gaze_pt, rects, info = ev
                 if ev_seq != self.hint_seq or not self.click_hints_on:
                     continue
                 self.hint_busy = False
                 src = info.pop("src", [])
+                labels = info.pop("labels", [])
                 self.diag.log(ev="hints", ts=round(time.time()), n={k: src.count(k) for k in ("uia", "text", "model", "cv")}, **info)
                 if not rects:
                     self.result = f"{vk_label(self.hint_vk)}: no clickable targets found"
                     self.overlay.show("No targets found near gaze", False, None)
+                    self._speak("見つかりません" if self.lang == "ja" else "No targets found")
                 else:
                     items = list(zip(KEYS, rects))
                     self.hint_overlay.show(items, gaze_pt)
@@ -3105,9 +3223,10 @@ class Panel(tk.Tk):
                     cur_seq = self.hint_seq
                     cap_hk = HotkeyCapture([k for k, _ in items], lambda tag, s=cur_seq: self.hint_queue.put(("key", s, tag)))
                     cap_hk.start()
-                    self.hint_mode = {"gaze": gaze_pt, "items": items, "src": src, "det": info.get("det"), "capture": cap_hk,
-                                      "until": time.monotonic() + AUTO_TIMEOUT}
+                    self.hint_mode = {"gaze": gaze_pt, "items": items, "labels": labels, "src": src, "det": info.get("det"),
+                                      "capture": cap_hk, "until": time.monotonic() + AUTO_TIMEOUT}
                     self.result = f"Press key ({len(items)} targets) or Space/Enter · {vk_label(self.hint_vk)} rescans · Esc cancels"
+                    self._speak(f"ヒント{len(items)}件" if self.lang == "ja" else f"{len(items)} hints")
             elif ev[0] == "key":
                 _, ev_seq, tag = ev
                 if ev_seq != self.hint_seq:
@@ -3120,7 +3239,8 @@ class Panel(tk.Tk):
                                   src=mode["src"][rank] if rank is not None and rank < len(mode["src"]) else None)
                 if mode is not None and tag != "CANCEL":
                     items = mode["items"]
-                    chosen_rect = items[0][1] if tag == "ENTER" else next((r for k, r in items if k == tag), None)
+                    chosen_idx = 0 if tag == "ENTER" else next((i for i, (k, _) in enumerate(items) if k == tag), None)
+                    chosen_rect = items[chosen_idx][1] if chosen_idx is not None else None
                     if chosen_rect is not None:
                         target_pt = center(chosen_rect)
                         release_modifiers()
@@ -3129,10 +3249,15 @@ class Panel(tk.Tk):
                         if self.park_cursor_on:
                             self.after(60, lambda p=target_pt: self._park_cursor_after_click(p))
                         self.looks.observe(mode["gaze"], target_pt)
-                        label = items[0][0] if tag == "ENTER" else tag
-                        self.result = f"{vk_label(self.hint_vk)} → clicked {label}"
+                        key_lbl = items[chosen_idx][0]
+                        btn_lbl = (mode.get("labels") or [])[chosen_idx] if chosen_idx < len(mode.get("labels") or []) else ""
+                        shown = f"{key_lbl} ({btn_lbl})" if btn_lbl else key_lbl
+                        self.result = f"{vk_label(self.hint_vk)} → clicked {shown}"
+                        spoken = (f"{btn_lbl[:20]}を押しました" if btn_lbl else f"{key_lbl}をクリック") if self.lang == "ja" else f"Clicked {btn_lbl[:20] or key_lbl}"
+                        self._speak(spoken)
                 elif tag == "CANCEL":
                     self.result = "Click hints canceled"
+                    self._speak("キャンセル" if self.lang == "ja" else "Canceled")
         waited = time.monotonic() - self.hint_gaze_since if self.hint_gaze_req else 0.
         if face_missing(waited, self.hint_no_face):
             self.hint_gaze_req = False

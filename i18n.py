@@ -171,6 +171,12 @@ STRINGS = {
         "cal_intro": "Look at each yellow dot until it moves.\nKeep your eyes comfortably wide open (especially for lower dots).\nTurn your head naturally, as you would to read.  ·  Esc cancels",
         "cal_progress": "{cur} / {total}  ·  Keep eyes open  ·  Esc cancels",
         "msg_lang": "Language: {name}",
+        "lbl_voice_tts": "Voice feedback (CPU TTS)",
+        "lbl_voice_cmd": "Voice commands (STT)",
+        "msg_voice_tts_on": "CPU TTS voice feedback on",
+        "msg_voice_tts_off": "CPU TTS voice feedback off",
+        "msg_voice_cmd_on": "Voice commands (STT) on",
+        "msg_voice_cmd_off": "Voice commands (STT) off",
     },
     "ja": {
         "settings_title": "TabunKoko — 設定",
@@ -312,6 +318,12 @@ STRINGS = {
         "cal_intro": "黄色い点が動くまでしっかり見つめてください。\n目をはっきり開いて見るのが精度アップのコツです（特に画面下側）。\n顔は普段読むときのように自然に動かしてOK  ·  Escでキャンセル",
         "cal_progress": "{cur} / {total}  ·  目をはっきり開いて注視  ·  Escでキャンセル",
         "msg_lang": "表示言語: {name}",
+        "lbl_voice_tts": "音声フィードバック (CPU TTS)",
+        "lbl_voice_cmd": "音声ボタン操作 (STT)",
+        "msg_voice_tts_on": "CPU音声フィードバック：オン",
+        "msg_voice_tts_off": "CPU音声フィードバック：オフ",
+        "msg_voice_cmd_on": "音声ボタン操作 (STT)：オン",
+        "msg_voice_cmd_off": "音声ボタン操作 (STT)：オフ",
     },
 }
 

@@ -36,6 +36,7 @@ APP_FILES = (
     "i18n.py",
     "diag_log.py",
     "mp_loader.py",
+    "voice_bridge.py",
 )
 
 # Exact runtime packages (keeps MediaPipe, OpenCV, DirectML ORT, Pillow, MSS, Comtypes)
