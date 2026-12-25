@@ -3,6 +3,7 @@ import struct
 import unittest
 
 from voice_bridge import (
+    DEFAULT_ASR_MODEL,
     extract_button_query,
     match_button_label,
     parse_voice_command,
@@ -82,6 +83,9 @@ class TestButtonLabelMatching(unittest.TestCase):
 
 
 class TestWavHelpers(unittest.TestCase):
+    def test_default_asr_model_is_haas_ja(self):
+        self.assertEqual(DEFAULT_ASR_MODEL, "haas-ja-v1.5:q4_k")
+
     def test_pcm16_to_wav_and_rms(self):
         samples = [16384, -16384] * 2400  # 0.1s at 48kHz
         pcm = struct.pack(f"<{len(samples)}h", *samples)

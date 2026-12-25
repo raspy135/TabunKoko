@@ -31,6 +31,45 @@ The authors of these works do not endorse TabunKoko and are not connected with i
 - Copyright The MediaPipe Authors (Google), Apache License 2.0
 - Unmodified / 改変なし
 
+## Optional external voice tools & models (not bundled) / 任意の外部音声ツール・モデル（非同梱）
+
+`voice_bridge.py` is an interface-only integration. **No voice binaries (`irodori-cpu-worker`, `irodori-cpu-say`, `speech.exe`) and no voice model weights are bundled in this repository or its release ZIP.** Users who enable optional CPU TTS or STT obtain them separately under their respective licences below; if absent, TabunKoko runs normally without voice features.
+
+`voice_bridge.py` はインターフェース連携のみを行います。**音声バイナリおよび音声モデル重みは本リポジトリにもリリース ZIP にも一切同梱しません。** 音声機能を利用する場合は、各ライセンス・利用条件を確認のうえ利用者が別途用意してください（未導入でも TabunKoko 本体は通常どおり動作します）。
+
+### irodori-cpu / irodori-CPU-windows (optional external CPU TTS & `listen` CLI)
+
+- Source: https://github.com/nyosegawa/irodori-cpu, https://github.com/zapabob/irodori-CPU-windows
+- License: Apache License 2.0
+- Not bundled / 非同梱
+
+### Irodori-TTS-v5-Small-PDD-4step (optional external TTS model)
+
+- Source: https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step (PDD-distilled from https://huggingface.co/Aratako/Irodori-TTS-v5-Small; codec `Aratako/Semantic-DACVAE-Japanese-32dim` MIT fine-tuned from Meta `facebook/dacvae-watermarked` Apache-2.0; text encoder `sbintuitions/modernbert-ja-310m` MIT)
+- License: MIT License + model card ethical restrictions (do not clone or impersonate any individual's voice without explicit consent; do not generate deepfakes or synthetic speech intended to mislead or spread misinformation)
+- 非同梱・MIT ライセンスおよびモデルカードの倫理規定（本人の明示的同意ない声のクローン・なりすまし禁止、ディープフェイク・誤情報生成禁止）が適用されます。
+
+### speech.cpp & ggml (optional external oracle / STT delegate)
+
+- Copyright (c) 2026 Sakasegawa (`speech.cpp`), The ggml authors (`ggml`)
+- Source: https://github.com/nyosegawa/speech.cpp, https://github.com/ggml-org/ggml
+- License: MIT License
+- Referenced strictly as an external executable (`$IRODORI_SPEECH_EXE`, `$SPEECH_CPP_EXE`, or `PATH`); never bundled.
+- 外部実行ファイル（`$IRODORI_SPEECH_EXE` 等）として参照するのみで、同梱しません。
+
+### Haas-ja (`haas-ja-v1.5`, optional external Japanese STT model)
+
+- Authors: third-intelligence (GGUF packaging by sakasegawa)
+- Source: https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF
+- License: Apache License 2.0
+- Not bundled / 非同梱
+
+### Silero VAD (optional external voice activity detection model)
+
+- Source: https://github.com/snakers4/silero-vad
+- License: MIT License
+- Not bundled / 非同梱
+
 ## Software / ソフトウェア
 
 The Windows ZIP contains Python 3.11 (`python/LICENSE.txt`), Tcl/Tk (`python/tcl/tk8.6/license.terms`) and the

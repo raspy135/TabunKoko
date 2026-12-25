@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - non-Windows fallback
 HERE = os.path.dirname(os.path.abspath(__file__))
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-DEFAULT_ASR_MODEL = "kanaria-v1.0:q4_k"
+DEFAULT_ASR_MODEL = "haas-ja-v1.5:q4_k"
 DEFAULT_VAD_MODEL = "silero-vad"
 
 
@@ -57,20 +57,62 @@ def find_irodori_worker(base_dir: str = HERE) -> str | None:
     return shutil.which("irodori-cpu-worker")
 
 
-def find_speech_exe(base_dir: str = HERE) -> str | None:
-    """Locate ``speech.exe`` from ``nyosegawa/speech.cpp``."""
+def find_irodori_say(base_dir: str = HERE) -> str | None:
+    """Locate ``irodori-cpu-say.exe`` (supports ``say`` TTS and ``listen`` Haas-ja STT)."""
+    env = os.environ.get("IRODORI_SAY_EXE")
+    if env and os.path.isfile(env):
+        return env
+    patterns = (
+        os.path.join(base_dir, "bin", "irodori-cpu-say.exe"),
+        os.path.join(base_dir, "bin", "irodori", "irodori-cpu-say.exe"),
+        os.path.join(base_dir, "bin", "irodori", "**", "irodori-cpu-say.exe"),
+    )
+    for pat in patterns:
+        matches = glob.glob(pat, recursive=True)
+        if matches:
+            return matches[0]
+    return shutil.which("irodori-cpu-say")
+
+
+def find_speech_exe() -> str | None:
+    """Locate external ``speech.exe`` (``nyosegawa/speech.cpp``) for oracle / STT delegation.
+
+    speech.cpp is intentionally referenced externally (not bundled inside TabunKoko).
+    """
     for var in ("IRODORI_SPEECH_EXE", "SPEECH_CPP_EXE"):
         env = os.environ.get(var)
         if env and os.path.isfile(env):
             return env
+    home = os.path.expanduser("~")
+    local_app = os.environ.get("LOCALAPPDATA", "")
     candidates = (
-        os.path.join(base_dir, "bin", "speech", "speech.exe"),
-        os.path.join(base_dir, "bin", "speech.exe"),
+        os.path.join(home, ".local", "speech.cpp", "speech.exe"),
+        os.path.join(home, ".local", "bin", "speech.exe"),
+        os.path.join(local_app, "speech.cpp", "speech.exe") if local_app else "",
     )
     for path in candidates:
-        if os.path.isfile(path):
+        if path and os.path.isfile(path):
             return path
     return shutil.which("speech")
+
+
+def find_asr_model(base_dir: str = HERE) -> str | None:
+    """Locate a local Haas-ja GGUF model file for ``irodori-cpu-say listen``."""
+    env = os.environ.get("IRODORI_ASR_MODEL")
+    if env and os.path.isfile(env):
+        return env
+    roots = [
+        os.path.join(base_dir, "models"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "speech.cpp", "models"),
+    ]
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for pat in ("*Haas*ja-v1.5*.gguf", "*haas*ja*.gguf", "*Haas*.gguf"):
+            matches = glob.glob(os.path.join(root, "**", pat), recursive=True)
+            if matches:
+                return sorted(matches)[0]
+    return None
 
 
 def find_tts_model(base_dir: str = HERE) -> str | None:
@@ -367,19 +409,23 @@ class IrodoriCPUTTS:
 
 
 class SpeechCppOracle:
-    """Reference oracle backed by ``nyosegawa/speech.cpp`` (``speech.exe``)."""
+    """Reference oracle backed by external ``speech.cpp`` and ``irodori-cpu-say listen``."""
 
     def __init__(
         self,
         speech_exe: str | None = None,
         tts_model: str | None = None,
-        asr_model: str = DEFAULT_ASR_MODEL,
+        asr_model: str | None = None,
+        say_exe: str | None = None,
         threads: int = 4,
     ):
         self.speech_exe = speech_exe if speech_exe is not None else find_speech_exe()
+        self.say_exe = say_exe if say_exe is not None else find_irodori_say()
         self.tts_model = tts_model if tts_model is not None else find_tts_model()
-        self.asr_model = asr_model
+        self.asr_model_path = find_asr_model() if asr_model is None else (asr_model if os.path.isfile(asr_model) else None)
+        self.asr_model = asr_model or self.asr_model_path or DEFAULT_ASR_MODEL
         self.threads = max(1, int(threads))
+        self.last_asr_runner = None
 
     @property
     def available(self) -> bool:
@@ -387,14 +433,26 @@ class SpeechCppOracle:
 
     def transcribe_wav(self, wav_path: str) -> str:
         if not self.available:
-            raise RuntimeError("speech.exe not found")
-        res = subprocess.run(
-            [
+            raise RuntimeError("external speech.exe not found (set IRODORI_SPEECH_EXE)")
+        if self.say_exe and os.path.isfile(self.say_exe) and self.asr_model_path:
+            cmd = [
+                self.say_exe, "listen",
+                self.asr_model_path,
+                wav_path,
+                "--speech-exe", self.speech_exe,
+                "--threads", str(self.threads),
+            ]
+            self.last_asr_runner = "irodori-cpu-say listen"
+        else:
+            cmd = [
                 self.speech_exe, "asr", self.asr_model,
                 "--device", "cpu",
                 "--threads", str(self.threads),
                 wav_path,
-            ],
+            ]
+            self.last_asr_runner = "speech.cpp asr"
+        res = subprocess.run(
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -402,7 +460,7 @@ class SpeechCppOracle:
             creationflags=CREATE_NO_WINDOW,
         )
         if res.returncode != 0:
-            raise RuntimeError(res.stderr.strip() or f"speech asr exited {res.returncode}")
+            raise RuntimeError(res.stderr.strip() or f"{self.last_asr_runner} exited {res.returncode}")
         return res.stdout.strip()
 
     def synthesize_oracle_wav(self, text: str, out_path: str, steps: int = 4, seed: int = 0) -> float:
@@ -455,6 +513,8 @@ class SpeechCppOracle:
         return {
             "text": text,
             "backend": tts.backend,
+            "asr_runner": self.last_asr_runner,
+            "asr_model": os.path.basename(self.asr_model),
             "irodori_sec": round(iro_sec, 3),
             "oracle_sec": round(orc_sec, 3),
             "irodori_dur": round(iro_dur, 3),
@@ -864,8 +924,10 @@ if __name__ == "__main__":
     else:
         print(json.dumps({
             "irodori_worker": tts.worker_exe,
-            "speech_exe": tts.speech_exe,
+            "irodori_say": oracle.say_exe,
+            "external_speech_exe": tts.speech_exe,
             "tts_model": tts.model_path,
+            "asr_model": oracle.asr_model,
             "tts_available": tts.available,
             "oracle_available": oracle.available,
         }, ensure_ascii=False, indent=2))
