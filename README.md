@@ -2,13 +2,13 @@
 
 <img src="assets/header.svg" alt="TabunKoko" width="820">
 
-### Look, press Right Alt, press the letter. Clicked.
+### Look, press Right Alt (or speak), press the letter. Clicked.
 
-**TabunKoko** (多分ココ, "probably here") puts click hints only where you're looking.<br>It works with an ordinary webcam and saves you all those little trips to the mouse.
+**TabunKoko** (多分ココ, "probably here") puts click hints only where you're looking — and now combines gaze & keyboard hints with **local CPU TTS**, **Haas-ja STT voice button/keyboard/mouse control**, a **Julietta recursive-learning compact VLM**, and **`hakua-memory` Ebbinghaus consolidation & contradiction detection**.
 
-<a href="../../releases"><img alt="release: v0.1.2" src="https://img.shields.io/badge/release-v0.1.2-f5d758?style=flat-square&labelColor=14110a"></a> <a href="licenses/THIRD_PARTY_NOTICES.md"><img alt="license: non-commercial" src="https://img.shields.io/badge/license-non--commercial-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="Windows: 10 / 11" src="https://img.shields.io/badge/Windows-10_%2F_11-f5d758?style=flat-square&labelColor=14110a"> <img alt="Python: 3.11" src="https://img.shields.io/badge/Python-3.11-f5d758?style=flat-square&labelColor=14110a&logo=python&logoColor=f5d758"> <img alt="camera: any webcam" src="https://img.shields.io/badge/camera-any_webcam-f5d758?style=flat-square&labelColor=14110a"> <a href="https://github.com/ut-vision/UniGaze"><img alt="eye tracking: UniGaze" src="https://img.shields.io/badge/eye_tracking-UniGaze-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="runs: 100% on your PC" src="https://img.shields.io/badge/runs-100%25_on_your_PC-f5d758?style=flat-square&labelColor=14110a">
+<a href="../../releases"><img alt="release: v0.2.0" src="https://img.shields.io/badge/release-v0.2.0-f5d758?style=flat-square&labelColor=14110a"></a> <a href="licenses/THIRD_PARTY_NOTICES.md"><img alt="license: non-commercial" src="https://img.shields.io/badge/license-non--commercial-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="Windows: 10 / 11" src="https://img.shields.io/badge/Windows-10_%2F_11-f5d758?style=flat-square&labelColor=14110a"> <img alt="Python: 3.11" src="https://img.shields.io/badge/Python-3.11-f5d758?style=flat-square&labelColor=14110a&logo=python&logoColor=f5d758"> <img alt="camera: any webcam" src="https://img.shields.io/badge/camera-any_webcam-f5d758?style=flat-square&labelColor=14110a"> <a href="https://github.com/ut-vision/UniGaze"><img alt="eye tracking: UniGaze" src="https://img.shields.io/badge/eye_tracking-UniGaze-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="runs: 100% on your PC" src="https://img.shields.io/badge/runs-100%25_on_your_PC-f5d758?style=flat-square&labelColor=14110a">
 
-[**Download**](../../releases) · [Get started](#get-started) · [Troubleshooting](#troubleshooting) · [Hand gestures](#bonus-hand-gestures)
+[**Releases**](../../releases) · [Get started](#get-started) · [Voice, Mouse & Keyboard](#voice-mouse--keyboard-v020) · [Julietta VLM & hakua-memory](#julietta-recursive-vlm--hakua-memory) · [Hand gestures](#bonus-hand-gestures) · [License](#license)
 
 </div>
 
@@ -16,100 +16,125 @@
 
 ## How it works
 
-| 1. Look | 2. Right Alt | 3. Press the letter |
+| 1. Look | 2. Right Alt (or speak) | 3. Press the letter (or say the button name) |
 |:---:|:---:|:---:|
-| at the thing you<br>want to click | letters appear only<br>around your gaze | always just one letter,<br>and it clicks |
+| at the thing you<br>want to click | letters focus on buttons &<br>toggle switches around your gaze | one key or spoken label<br>clicks and confirms by voice |
 
-A webcam can't tell exactly which button you're looking at, so TabunKoko doesn't pretend to know. **Your eyes narrow it down to "probably around here", and one key picks the target.**
+A webcam can't tell exactly which button you're looking at, so TabunKoko doesn't pretend to know. **Your eyes narrow it down to "probably around here", and one key — or your voice — picks the target.**
 
-Press <kbd>Right Alt</kbd> again to rescan, or <kbd>Esc</kbd> to cancel. It works across Windows, not only in the browser.
+- **Button & toggle-switch priority**: UI Automation `Button`, `CheckBox`, `ToggleSwitch` (`IsTogglePatternAvailable`), `RadioButton`, `SplitButton`, `ComboBox`, `TabItem`, and `MenuItem` controls are prioritized over scattered plain text and OpenCV backup blobs.
+- Press <kbd>Right Alt</kbd> again to rescan, or <kbd>Esc</kbd> to cancel. It works across Windows, not only in the browser.
 
 ## Get started
 
-1. Download **TabunKoko-win64.zip** from [Releases](../../releases), right-click it and choose "Extract All"
-2. Double-click **Start.cmd** (no Python needed)
-3. Press **Calibrate** once and follow the dots, about 55 seconds. When the header says "Ready", you're set
+1. Download the release package or clone this repository (64-bit Windows 10/11 + Python 3.11 + webcam)
+2. Double-click **Start.cmd** (or **TabunKoko.vbs**)
+3. Press **Calibrate** once and follow the dots (~55 seconds). When the header says **Ready**, you're set
 
 > [!TIP]
 > Hints may land a little off right after calibration. TabunKoko learns from where you click and corrects itself as you use it.
 
-You need 64-bit Windows 10 or 11 and a webcam. The hotkey, GPU use and gaze settings are all in the main window.
+The hotkey, GPU use, gaze settings, **Voice feedback (CPU TTS)**, **Voice commands (STT)**, and **Julietta VLM recursive learning** toggles are all in the main window.
 
-## Troubleshooting
+---
 
-| What you see | What to do |
+## Voice, Mouse & Keyboard (v0.2.0)
+
+TabunKoko includes an optional, interface-only voice bridge ([`voice_bridge.py`](voice_bridge.py)) with **zero bundled voice binaries or weights**:
+
+- **CPU TTS feedback**: powered by [`zapabob/irodori-CPU-windows`](https://github.com/zapabob/irodori-CPU-windows) (`irodori-cpu-worker.exe --low-memory --precision int8`, JSON Lines protocol 4) with an in-memory WAV phrase cache and non-blocking Windows `winsound` playback.
+- **Live STT button clicking**: captures 16 kHz PCM from the default Windows microphone via Win32 `winmm.dll` with adaptive noise-floor VAD and delegates each utterance to **`irodori-cpu-say.exe listen`** using **Haas-ja v1.5** (`haas-ja-v1.5:q4_k`).
+- **External `speech.cpp` oracle**: [`nyosegawa/speech.cpp`](https://github.com/nyosegawa/speech.cpp) (`speech.exe`) is referenced strictly as an external executable (`$IRODORI_SPEECH_EXE`, `$SPEECH_CPP_EXE`, or `PATH`) — never bundled in this repository.
+
+### Supported voice commands (Japanese / English)
+
+| Action | Examples |
 |---|---|
-| "Windows protected your PC" | Choose "More info", then "Run anyway". It appears because the app isn't signed |
-| "Can't see your face" | Check where your camera is pointing |
-| Letters show up in the wrong place | Keep using it for a bit, or calibrate again |
+| Click displayed button directly | `保存を押して` / `設定` / `キャリブレーション` / `Click Settings` |
+| Trigger / rescan gaze click hints | `ここ` / `多分ここ` / `ヒント` / `click` |
+| Pick open hint by letter, number, or label | `A` / `エー` / `1番` / `決定` / displayed button label |
+| Mouse actions (at gaze / cursor) | `右クリック` / `ダブルクリック` / `下にスクロール` / `上にスクロール` |
+| Keyboard & shortcuts | `コピー` / `貼り付け` / `元に戻す` / `全選択` / `エンター` / `タブ` / `バックスペース` / `次のタブ` / `前のタブ` / `タブを閉じる` |
+| Unicode text typing | `こんにちはと入力` / `テストって打って` |
+| Window & field navigation | `次のウィンドウ` / `前` / `入力欄` / `ジェスチャー` / `キャンセル` |
+| VLM & memory | `おまかせ` (run Julietta VLM) / `記憶定着` (run `hakua-memory` sleep consolidation) |
 
-## Privacy
+### Oracle verification CLI
 
-Camera video and screen images are **processed only on your PC and are never saved or sent**. The app makes no network connections while it runs.
+Compare `irodori-cpu` CPU TTS output against external `speech.cpp` and verify round-trip transcription via `irodori-cpu-say listen` (`Haas-ja v1.5`):
 
-To uninstall, delete the folder. If its path contains non-English characters, TabunKoko also copies about 16 MB of recognition files to `C:\ProgramData\TabunKoko`, so delete that too.
+```powershell
+python voice_bridge.py --oracle-check "保存を押しました"
+```
+
+---
+
+## Julietta Recursive VLM & `hakua-memory`
+
+- **Recursive-Learning Compact VLM** ([`julietta_vlm.py`](julietta_vlm.py)):
+  - Built on [`zapabob/Julietta`](https://github.com/zapabob/Julietta) (`pip install julietta`, CUDA or CPU).
+  - Encodes a `48×48` screen crop around gaze/cursor (`4×4` patches) + UTF-8 intent bytes through a **3-step weight-shared recursive TransformerBlock** (~295K parameters, ~7.5 ms inference on RTX 3080 CUDA) with multi-head decoders for mouse/keyboard action class, normalized `(dx, dy)` target coordinates, and shortcut key.
+  - Includes `DesktopInputExecutor` (Win32 `SendInput`) for mouse and Unicode keyboard execution.
+  - Continually updates from live clicks and voice/keyboard demonstrations into `julietta_vlm.npz`.
+- **Ebbinghaus Memory Consolidation & Contradiction Detection** ([`vlm_memory.py`](vlm_memory.py)):
+  - Built on [`zapabob/hakua-memory`](https://github.com/zapabob/hakua-memory) (`pip install hakua-memory`).
+  - Persists UI action episodes in SQLite Ebbinghaus memory + Semantic Graph (`CompositeMemory`) and runs `sleep()` consolidation periodically, on shutdown, or on `"記憶定着"`.
+  - Detects `action_conflict`, `key_conflict`, and `spatial_conflict` against consolidated habits: single conflicting misclicks are downweighted (1 gentle step), while repeated user corrections supersede the old policy (4 steps).
+
+Both `julietta` and `hakua-memory` are optional; if absent, TabunKoko runs normally without them.
+
+---
 
 ## Bonus: hand gestures
 
-You can also switch windows by swiping your hand in front of the camera. Gestures are off until you turn them on.
+You can also switch windows by swiping your hand in front of the camera. Gestures are off until you turn them on (`F8` or the top-right button; `F9` pauses).
 
 <details>
 <summary><b>Show the details</b></summary>
 
 <br>
 
-Turn gestures on or off with the button at the top right of the main window or <kbd>F8</kbd> (the button is yellow while they're on). <kbd>F9</kbd> pauses them. In the settings (the gear icon), choose your hand in the Gestures tab, and set up the preview and ignore zones in the Camera tab. "Test switch" tries a window switch without using your hand.
-
-**Switch windows.** Relax your fingers, then swipe left or right with your index finger extended or your hand open.
-
-- Windows come in Alt+Tab order: most recently used first, minimized ones included. The first swipe goes to the same window as a single Alt+Tab, whichever way you swipe.
-- The order stays fixed while you keep swiping, and swiping back returns you to where you came from. After A→B→C→D, swiping back gives D→A→B→C.
-- After about 5 seconds without a swipe, the next one starts again from the current Alt+Tab order, as if you had released Alt.
-
-**Jump to a text field.** Hold up only your index and middle fingers for about 0.36 seconds to focus an editable field in the current app. Relax your fingers and repeat for the next field. The app has to expose its fields through Windows UI Automation.
-
-**Gaze pointer.** Open your other hand (the left one by default) and hold it still for about 0.3 seconds.
-
-- The cursor jumps to where you're looking. Move your open hand to fine-tune it like a touchpad: slow for precision, fast for distance.
-- The clickable item under or next to the cursor gets a blue outline. Pinch your thumb and index finger to click it.
-- Look clearly somewhere else for 0.5 seconds and the cursor jumps again, but not while your hand is moving.
-- Close or lower your hand to stop. Without calibration, it still works as a hand-only pointer.
-
-**Calibration.** You look at 25 points in random order, plus up to 4 extra checks around any that were off. Then you look at and click 4 points on your normal screen. You can move your head naturally.
-
-- Only numbers are saved, in `gaze_unigaze.json`. No images.
-- **Several monitors (experimental).** Press Calibrate and choose a monitor. Each one is calibrated on its own, and the app works out which one you're looking at. Skip the ones you don't need. I only have one monitor, so this was tested with simulated ones: please tell me how it goes.
-- When your posture changes, the app corrects the shift using your normal mouse clicks and hint clicks, stored as numbers in `gaze_unigaze_drift.json`.
-- To fix a shift right away, look at the cursor during "Test gaze" and press <kbd>Space</kbd>.
-
-**Good to know**
-
-- Gestures are ignored while you type and for about 0.5 seconds after the last key. Relax your hand once and they work again.
-- After a window switch or field jump, a small message appears at the bottom of the screen and the target flashes with a blue outline. It never takes focus or blocks clicks.
-- Either side of your hand works. Left and right are judged from the mirrored preview.
-- Results depend on how windows overlap and how well each app supports accessibility.
+- **Switch windows**: relax your fingers, then swipe left or right with your index finger extended or hand open (Alt+Tab order, or spatial position in Settings).
+- **Jump to a text field**: hold up only your index and middle fingers for ~0.36 s to focus an editable UI Automation field.
+- **Gaze pointer**: open your other hand and hold still for ~0.3 s to jump the cursor to your gaze, move to fine-tune, and pinch thumb + index to click.
+- **Multi-monitor calibration (experimental)**: press Calibrate and choose each monitor you want calibrated.
 
 </details>
+
+## Privacy
+
+Camera video, microphone audio, and screen images are **processed locally on your PC and are never sent to external servers**.
+
+To uninstall, delete the folder (and `C:\ProgramData\TabunKoko` if the install path contained non-ASCII characters).
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| "Windows protected your PC" | Choose "More info" → "Run anyway" (the app is unsigned) |
+| "Can't see your face" | Check where your camera is pointing |
+| Letters show up in the wrong place | Keep using it for a bit, or calibrate again |
+| Voice commands don't trigger | Check the bottom status bar for `🎤 録音中…` / `🎤 認識中…` and verify `$IRODORI_SPEECH_EXE` + `irodori-cpu-say.exe` |
+
+## Run from source
+
+Requires 64-bit Windows 10/11 and Python 3.11:
+
+1. Place `unigaze_b16_joint_fp16.onnx` and `aether-v6-nano.onnx` into `models/` (from the upstream release ZIP).
+2. Run `Start.cmd` (creates `.venv` and installs `requirements.txt` on first run).
+3. Optional voice & VLM extras:
+   ```powershell
+   pip install julietta hakua-memory
+   ```
+   Place `irodori-cpu-worker.exe` and `irodori-cpu-say.exe` in `bin/irodori/`, set `IRODORI_SPEECH_EXE` to your external `speech.exe`, and obtain `Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf` and `Haas-629M-ja-v1.5-Q4_K.gguf` separately.
+4. Run tests and build the portable ZIP:
+   ```powershell
+   .venv\Scripts\python.exe -m unittest discover -v
+   .venv\Scripts\python.exe build_portable.py --zip
+   ```
 
 ## License
 
-TabunKoko is free for **non-commercial use only**. The gaze model, [UniGaze](https://github.com/ut-vision/UniGaze), doesn't allow commercial use, so you can't use TabunKoko commercially or sell it. Buttons are detected with [AetherUI](https://github.com/minpeter/aether) (Apache-2.0). Terms and authors are in [THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md).
+TabunKoko is free for **non-commercial use only**. The gaze model, [UniGaze](https://github.com/ut-vision/UniGaze), does not allow commercial use. Buttons are detected with [AetherUI](https://github.com/minpeter/aether) (Apache-2.0).
 
-<details>
-<summary><b>Run from source</b></summary>
-
-<br>
-
-The ZIP is all you need for normal use. To run the code you need 64-bit Windows and Python 3.11.
-
-1. The two models aren't in this repository. Copy the `models` folder from the release ZIP into this folder
-2. Run `Start.cmd`. The first run installs the required packages, and that is the only time it goes online
-
-The app starts from `shortcuts.py`. To run the tests and build the ZIP:
-
-```
-.venv\Scripts\python.exe -m unittest
-.venv\Scripts\python.exe build_portable.py --zip
-```
-
-</details>
+Optional external tools and packages (`irodori-cpu` Apache-2.0, `Irodori-TTS` MIT + ethical restrictions, `speech.cpp` & `ggml` MIT, `Haas-ja` Apache-2.0, `Silero VAD` MIT, `Julietta` MIT, `hakua-memory` MIT) are **not bundled** in this repository or its release ZIP. Full licences, copyrights, and model ethical notices are in [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md).
