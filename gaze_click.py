@@ -650,11 +650,12 @@ def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None
     receives numbers for the log: detector, time, and where each target came from.
     """
     from mss import MSS
+    from screens import scale_at
     from switcher import desktop_bounds
 
-    scale = max(1.0, (user.GetDpiForSystem() or 96) / 96.0)
+    scale = max(1.0, scale_at(gaze_pt))
     radius = round(SEARCH_RADIUS * scale)
-    bounds = desktop_bounds()
+    bounds = desktop_bounds()   # near a border, targets on both monitors count
     gx, gy = float(gaze_pt[0]), float(gaze_pt[1])
 
     t0 = time.monotonic()
@@ -801,10 +802,10 @@ class CandidateOverlay:
         if not items:
             self.hide()
             return
+        from screens import scale_at
         from switcher import desktop_bounds
         bx0, by0, bx1, by1 = desktop_bounds()
-        dpi = user.GetDpiForSystem() or 96
-        scale = max(1.0, dpi / 96.0)
+        scale = max(1.0, scale_at(center(items[0][1]) if gaze_pt is None else gaze_pt))
         r_badge = max(11, round(12 * scale))
         pad = r_badge + round(16 * scale)
         pts = [center(r) for _, r in items]

@@ -6,7 +6,7 @@
 
 **TabunKoko** (多分ココ, "probably here") puts click hints only where you're looking.<br>It works with an ordinary webcam and saves you all those little trips to the mouse.
 
-<a href="../../releases"><img alt="release: v0.1.1" src="https://img.shields.io/badge/release-v0.1.1-f5d758?style=flat-square&labelColor=14110a"></a> <a href="licenses/THIRD_PARTY_NOTICES.md"><img alt="license: non-commercial" src="https://img.shields.io/badge/license-non--commercial-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="Windows: 10 / 11" src="https://img.shields.io/badge/Windows-10_%2F_11-f5d758?style=flat-square&labelColor=14110a"> <img alt="Python: 3.11" src="https://img.shields.io/badge/Python-3.11-f5d758?style=flat-square&labelColor=14110a&logo=python&logoColor=f5d758"> <img alt="camera: any webcam" src="https://img.shields.io/badge/camera-any_webcam-f5d758?style=flat-square&labelColor=14110a"> <a href="https://github.com/ut-vision/UniGaze"><img alt="eye tracking: UniGaze" src="https://img.shields.io/badge/eye_tracking-UniGaze-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="runs: 100% on your PC" src="https://img.shields.io/badge/runs-100%25_on_your_PC-f5d758?style=flat-square&labelColor=14110a">
+<a href="../../releases"><img alt="release: v0.1.2" src="https://img.shields.io/badge/release-v0.1.2-f5d758?style=flat-square&labelColor=14110a"></a> <a href="licenses/THIRD_PARTY_NOTICES.md"><img alt="license: non-commercial" src="https://img.shields.io/badge/license-non--commercial-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="Windows: 10 / 11" src="https://img.shields.io/badge/Windows-10_%2F_11-f5d758?style=flat-square&labelColor=14110a"> <img alt="Python: 3.11" src="https://img.shields.io/badge/Python-3.11-f5d758?style=flat-square&labelColor=14110a&logo=python&logoColor=f5d758"> <img alt="camera: any webcam" src="https://img.shields.io/badge/camera-any_webcam-f5d758?style=flat-square&labelColor=14110a"> <a href="https://github.com/ut-vision/UniGaze"><img alt="eye tracking: UniGaze" src="https://img.shields.io/badge/eye_tracking-UniGaze-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="runs: 100% on your PC" src="https://img.shields.io/badge/runs-100%25_on_your_PC-f5d758?style=flat-square&labelColor=14110a">
 
 [**Download**](../../releases) · [Get started](#get-started) · [Troubleshooting](#troubleshooting) · [Hand gestures](#bonus-hand-gestures)
 
@@ -78,6 +78,7 @@ Turn gestures on or off with the button at the top right of the main window or <
 **Calibration.** You look at 25 points in random order, plus up to 4 extra checks around any that were off. Then you look at and click 4 points on your normal screen. You can move your head naturally.
 
 - Only numbers are saved, in `gaze_unigaze.json`. No images.
+- **Several monitors (experimental).** Press Calibrate and choose a monitor. Each one is calibrated on its own, and the app works out which one you're looking at. Skip the ones you don't need. I only have one monitor, so this was tested with simulated ones: please tell me how it goes.
 - When your posture changes, the app corrects the shift using your normal mouse clicks and hint clicks, stored as numbers in `gaze_unigaze_drift.json`.
 - To fix a shift right away, look at the cursor during "Test gaze" and press <kbd>Space</kbd>.
 

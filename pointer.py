@@ -13,6 +13,7 @@ import os
 import threading
 import time
 from focus_actions import user
+from screens import scale_at
 
 RADIUS = 260        # px around the aim point to screenshot when UI Automation has nothing
 STICKY = 110        # px a new target must win by before the cursor moves on
@@ -510,7 +511,7 @@ class GazePointer:
         x1, y1 = min(screen[2], point[0] + RADIUS), min(screen[3], point[1] + RADIUS)
         if x1 - x0 < 40 or y1 - y0 < 40:
             return []
-        scale = (user.GetDpiForSystem() or 96) / 96
+        scale = scale_at(point)
         try:
             return visual_boxes(capture.grab((x0, y0, x1, y1)), (x0, y0), scale)
         except Exception:

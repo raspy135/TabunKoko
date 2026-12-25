@@ -29,6 +29,7 @@ APP_FILES = (
     "focus_actions.py",
     "overlay.py",
     "pointer.py",
+    "screens.py",
     "switcher.py",
     "typing_guard.py",
     "ui_widgets.py",

@@ -20,6 +20,7 @@ from i18n import VALID_LANGS, resolve_lang, tr
 from overlay import Overlay
 from pointer import GazePointer, HandNudge, center
 import gaze
+from screens import ScreenGaze, screen_at
 from switcher import click_at, desktop_bounds
 from typing_guard import TypingGuard
 from ui_widgets import (ACCENT, BG, BORDER, BORDER_HI, CARD, CARD_2, DIM, IDLE,
@@ -535,7 +536,7 @@ DEFAULT_SETTINGS = {
     "spatial_switch_on": False,
     "show_video_on": False,
     "click_hints_on": True,
-    "park_cursor_on": True,
+    "park_after_click": False,
     "hint_vk": 0xA5,
     "palm_only_on": False,
     "pointer_speed": 1.0,
@@ -582,7 +583,7 @@ def load_settings(path=SETTINGS_STORE):
             return cfg
         if raw.get("side") in ("Right", "Left"):
             cfg["side"] = raw["side"]
-        for key in ("swipe_on", "pointer_hand_on", "spatial_switch_on", "show_video_on", "click_hints_on", "park_cursor_on", "palm_only_on", "debug_log_on", "use_gpu_on"):
+        for key in ("swipe_on", "pointer_hand_on", "spatial_switch_on", "show_video_on", "click_hints_on", "park_after_click", "palm_only_on", "debug_log_on", "use_gpu_on"):
             if key in raw and isinstance(raw[key], bool):
                 cfg[key] = raw[key]
         if "hint_vk" in raw and isinstance(raw["hint_vk"], int):
@@ -1248,7 +1249,9 @@ class Panel(tk.Tk):
         self.detector = saved["detector"]
         use_detector(self.detector)
         gaze.engine(use_gpu=self.use_gpu_on)
-        self.gaze_model = gaze.load()
+        self.looks = ScreenGaze()   # one gaze calibration per monitor
+        self.screens_at = 0.
+        self.screen_cards = []
         self.calibrating = False
         self.cal = None
         self.testing_gaze = False
@@ -1260,15 +1263,12 @@ class Panel(tk.Tk):
         self.space_down = False
         self.face_rows = deque(maxlen=1200)
         self.smoother = gaze.Smoother()
-        self.drift = gaze.DriftCorrector(user.GetSystemMetrics(0) / 3840, gaze.DRIFT_STORE)
-        if self.gaze_model is None:
-            self.drift.reset()
         self.mouse_down = False
         self.finish = None          # the clicks that finish a calibration
         self.refine_state = None
         self.click_learn = None     # (time, x, y) of a mouse click to compare with the gaze
         self.own_click_at = -math.inf
-        self.pointer = GazePointer(self.outlines.put, on_click=self.drift.observe)
+        self.pointer = GazePointer(self.outlines.put, on_click=self.looks.observe)
         self.cursor_state = None
         self.trail_ref = None
         self.trail_rev = 0
@@ -1292,7 +1292,7 @@ class Panel(tk.Tk):
         self.spatial_switch_on = saved["spatial_switch_on"]
         self.show_video_on = saved["show_video_on"]
         self.click_hints_on = saved["click_hints_on"]
-        self.park_cursor_on = saved["park_cursor_on"]
+        self.park_cursor_on = saved["park_after_click"]
         self.palm_only_on = saved["palm_only_on"]
         self.zone_mode = saved["zone_mode"]
         self.face_guard_on = False
@@ -1716,6 +1716,10 @@ class Panel(tk.Tk):
         self._refresh_gaze_status()
         self._refresh_run_state()
 
+    @property
+    def gaze_ready(self):
+        return self.looks.ready
+
     def _draw_gaze_viz(self, gaze_pt):
         c = getattr(self, "gaze_viz", None)
         if c is None:
@@ -1723,7 +1727,7 @@ class Panel(tk.Tk):
         if self._sleep_lid > 0.:
             return  # still dozing or waking up
         w, h = self._gaze_viz_size
-        ready = self.gaze_model is not None
+        ready = self.gaze_ready
         look, spot = (0., 0.), None
         if gaze_pt is not None:
             b = desktop_bounds()
@@ -1754,7 +1758,7 @@ class Panel(tk.Tk):
                 self._sleep_since = now
             self._sleep_lid = sleepy_lid(now - self._sleep_since)
         elif self._sleep_lid > 0.:
-            self._sleep_lid = max(0., self._sleep_lid - .16) if self.gaze_model is not None else 0.
+            self._sleep_lid = max(0., self._sleep_lid - .16) if self.gaze_ready else 0.
             if self._sleep_lid <= 0.:
                 self._sleep_photos.clear()
                 self._gaze_viz_state = None
@@ -1840,7 +1844,7 @@ class Panel(tk.Tk):
     def _refresh_gaze_status(self):
         if self.settings_open and self.active_tab == "camera":
             self._refresh_range_hint()
-        self.cal_btn.style(primary=self.gaze_model is None, variant="secondary" if self.gaze_model is not None else None)
+        self.cal_btn.style(primary=not self.gaze_ready, variant="secondary" if self.gaze_ready else None)
         self._refresh_state_label()
         self._draw_gaze_viz(self.test_gaze_pt if self.testing_gaze else None)
 
@@ -1850,7 +1854,7 @@ class Panel(tk.Tk):
             dot, key, fg = WARN, "preparing", MUTED
         elif self.testing_gaze:
             dot, key, fg = LIVE, "st_gaze_testing", ACCENT
-        elif self.gaze_model is None:
+        elif not self.gaze_ready:
             dot, key, fg = WARN, "st_gaze_uncal", TEXT
         elif not self.click_hints_on:
             dot, key, fg = IDLE, "st_hints_off", MUTED
@@ -1881,7 +1885,7 @@ class Panel(tk.Tk):
             "spatial_switch_on": self.spatial_switch_on,
             "show_video_on": self.show_video_on,
             "click_hints_on": self.click_hints_on,
-            "park_cursor_on": self.park_cursor_on,
+            "park_after_click": self.park_cursor_on,
             "hint_vk": self.hint_vk,
             "palm_only_on": self.palm_only_on,
             "pointer_speed": self.pointer_speed,
@@ -2002,12 +2006,13 @@ class Panel(tk.Tk):
     def _park_cursor_after_click(self, clicked_pt):
         if not self.park_cursor_on:
             return
-        pt = w.POINT()
+        pt = wintypes.POINT()
         if not user.GetCursorPos(ctypes.byref(pt)):
             return
         if should_park_cursor((pt.x, pt.y), clicked_pt):
-            px, py = park_cursor_pos(user.GetSystemMetrics(0), user.GetSystemMetrics(1))
-            user.SetCursorPos(px, py)
+            x0, y0, x1, y1 = screen_at(clicked_pt, self.looks.screens).rect
+            px, py = park_cursor_pos(x1 - x0, y1 - y0)
+            user.SetCursorPos(x0 + px, y0 + py)
 
     def start_bind_hint_key(self):
         if self.binding_hint_key:
@@ -2148,7 +2153,7 @@ class Panel(tk.Tk):
             if not self.camera_ready:
                 self.result = "Camera not ready"
                 return
-            if self.gaze_model is None:
+            if not self.gaze_ready:
                 self.result = "Calibrate gaze first"
                 return
             if self.calibrating:
@@ -2257,7 +2262,7 @@ class Panel(tk.Tk):
             actions = PinchActions(gate)
             nudge = HandNudge(user.GetSystemMetrics(0))
             mesh = (mp.solutions.face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True)
-                    if self.gaze_model is not None else None)
+                    if self.gaze_ready else None)
             active_gpu = self.use_gpu_on
             gaze_net = gaze.engine(use_gpu=active_gpu)
             gaze_warmup = []
@@ -2514,21 +2519,21 @@ class Panel(tk.Tk):
                     # eye jump fires instantaneously the moment pointer mode activates.
                     pre_pointer_gaze = (
                         self.enabled and not self.pointer.active
-                        and self.gaze_model is not None and other_pose == "open"
+                        and self.gaze_ready and other_pose == "open"
                         and (not palm_only or (other_dorsal is not None and other_dorsal <= PALM_ACTIVATE_MAX))
                         and hold.open_since is not None and now - hold.open_since >= hold.START * .45)
-                    need_pointer_gaze = (self.pointer.active and self.gaze_model is not None
+                    need_pointer_gaze = (self.pointer.active and self.gaze_ready
                                          and (not self.pointer.jumped or self.pointer.auto_rejump))
                     need_field_gaze = (self.enabled and pose == "two"
-                                       and self.gaze_model is not None and not recog.latched)
-                    need_test_gaze = (self.testing_gaze and self.gaze_model is not None)
-                    need_hint_gaze = (self.click_hints_on and self.hint_gaze_req and self.gaze_model is not None)
+                                       and self.gaze_ready and not recog.latched)
+                    need_test_gaze = (self.testing_gaze and self.gaze_ready)
+                    need_hint_gaze = (self.click_hints_on and self.hint_gaze_req and self.gaze_ready)
                     # An ordinary mouse click shows where the user is looking: compare the
                     # next few frames with it to follow posture changes.
                     learn = self.click_learn
                     learn_ttl = .65
                     learn_need = 3
-                    if learn is not None and (self.calibrating or self.gaze_model is None or now - learn[0] > learn_ttl):
+                    if learn is not None and (self.calibrating or not self.gaze_ready or now - learn[0] > learn_ttl):
                         self.click_learn = learn = None
                     if (self.calibrating or need_test_gaze or need_hint_gaze or pre_pointer_gaze
                             or need_pointer_gaze or need_field_gaze or learn is not None):
@@ -2554,22 +2559,19 @@ class Panel(tk.Tk):
                             if learn is not None:
                                 if click_at != learn[0]:
                                     click_rows, click_at = [], learn[0]
-                                click_rows.append(gaze.predict(self.gaze_model, row)[0])
+                                click_rows.append(row)
                                 if len(click_rows) >= learn_need:
-                                    raw = np.median(np.asarray(click_rows), axis=0)
-                                    shown = self.drift.apply(raw)
                                     trusted = self.finish is not None
-                                    if trusted:
-                                        self.drift.align(raw, learn[1:])
-                                    used = trusted or self.drift.learn(raw, learn[1:])
-                                    self.diag.log(ev="gaze_click", t=round(now, 3), raw=[round(float(v)) for v in raw],
-                                                  shown=[round(v) for v in shown], click=list(learn[1:]), used=used, finish=trusted,
-                                                  state=gaze.viewing_state(flm, (full_w, full_h), face_rgb))
+                                    learned = self.looks.learn(click_rows, learn[1:], trusted)
+                                    if learned is not None:
+                                        raw, shown, used = learned
+                                        self.diag.log(ev="gaze_click", t=round(now, 3), raw=[round(float(v)) for v in raw],
+                                                      shown=[round(v) for v in shown], click=list(learn[1:]), used=used, finish=trusted,
+                                                      state=gaze.viewing_state(flm, (full_w, full_h), face_rgb))
                                     if self.click_learn is learn:
                                         self.click_learn = None
                             if need_test_gaze:
-                                pred = self.drift.apply(gaze.predict(self.gaze_model, row)[0])
-                                pt = self.test_smoother.step(pred)
+                                pt = self.test_smoother.step(self.looks.point([row], follow=True))
                                 b = desktop_bounds()
                                 gx = max(b[0], min(b[2] - 1, float(pt[0])))
                                 gy = max(b[1], min(b[3] - 1, float(pt[1])))
@@ -2579,21 +2581,24 @@ class Panel(tk.Tk):
                                 if cur_seq != hint_gaze_seq:
                                     hint_gaze_warmup.clear()
                                     hint_gaze_seq = cur_seq
-                                hint_gaze_warmup.append(self.drift.apply(gaze.predict(self.gaze_model, row)[0]))
+                                hint_gaze_warmup.append(row)
                                 # Single frames scatter by ~170 px, so average 7; during brief CPU spikes, fire as soon as >=1
                                 # frame is ready past 0.28 s instead of stalling or timing out.
                                 if len(hint_gaze_warmup) >= 7 or (now - self.hint_gaze_since >= .28 and hint_gaze_warmup):
-                                    med = np.median(np.asarray(hint_gaze_warmup), axis=0)
+                                    seen = list(hint_gaze_warmup)
                                     hint_gaze_warmup.clear()
                                     self.hint_gaze_req = False
-                                    self.start_hint_search((float(med[0]), float(med[1])), seq=cur_seq)
+                                    if self.looks.elsewhere(seen):
+                                        self.hint_queue.put(("elsewhere", cur_seq))
+                                    else:
+                                        self.start_hint_search(self.looks.point(seen), seq=cur_seq)
                             if pre_pointer_gaze:
-                                pred = self.drift.apply(gaze.predict(self.gaze_model, row)[0])
+                                pred = self.looks.point([row], follow=True)
                                 gaze_warmup.append(pred)
                                 if len(gaze_warmup) > 8:
                                     del gaze_warmup[:-8]
                             elif need_pointer_gaze:
-                                pred = self.drift.apply(gaze.predict(self.gaze_model, row)[0])
+                                pred = self.looks.point([row], follow=True)
                                 if not self.pointer.jumped:
                                     gaze_warmup.append(pred)
                                     if len(gaze_warmup) >= 7:
@@ -2603,7 +2608,7 @@ class Panel(tk.Tk):
                                 else:
                                     self.pointer.gaze = self.smoother.step(pred)
                             elif need_field_gaze:
-                                field_gaze.append(self.drift.apply(gaze.predict(self.gaze_model, row)[0]))
+                                field_gaze.append(self.looks.point([row], follow=True))
                         else:
                             gaze_net.reset_filters()
                             if need_hint_gaze:
@@ -2743,7 +2748,7 @@ class Panel(tk.Tk):
         self.outlines.put(None)
         if not on:
             text = "Pointer off"
-        elif self.gaze_model is None:
+        elif not self.gaze_ready:
             text = "Hand pointer on (calibrate gaze to jump by looking)"
         else:
             text = "Eye pointer on: look, move hand, pinch"
@@ -2756,19 +2761,65 @@ class Panel(tk.Tk):
             return
         self.toggle_test_gaze(False)
         self.close_hints()
-        self.end_finish()
-        width, height = user.GetSystemMetrics(0), user.GetSystemMetrics(1)
+        self.end_finish(done=False)
+        self.close_screen_cards()
+        self.looks.refresh()
+        if len(self.looks.screens) > 1:
+            self.open_screen_cards()
+        else:
+            self.calibrate_screen(self.looks.screens[0])
+
+    def open_screen_cards(self):
+        """With several monitors: a card in the middle of each one, to choose which to calibrate."""
+        self.close_screen_cards()
+        for screen in self.looks.screens:
+            done = self.looks.calibrated(screen)
+            win = tk.Toplevel(self, bg=BORDER_HI)
+            win.withdraw()
+            win.overrideredirect(True)
+            win.attributes("-topmost", True)
+            box = tk.Frame(win, bg=CARD)
+            box.pack(padx=1, pady=1)
+            inner = tk.Frame(box, bg=CARD)
+            inner.pack(padx=36, pady=28)
+            tk.Label(inner, text=self.t("scr_done" if done else "scr_ask"), font=ui_font(15, "bold"), bg=CARD, fg=TEXT).pack()
+            tk.Label(inner, text=self.t("scr_tip"), font=ui_font(10), bg=CARD, fg=MUTED, justify="center").pack(pady=(8, 18))
+            row = tk.Frame(inner, bg=CARD)
+            row.pack()
+            PillButton(row, self.t("scr_again" if done else "scr_start"), lambda s=screen: self.calibrate_screen(s),
+                       primary=not done, bg=CARD).pack(side="left", padx=(0, 10))
+            PillButton(row, self.t("scr_close"), self.close_screen_cards, bg=CARD).pack(side="left")
+            win.bind("<Escape>", lambda e: self.close_screen_cards())
+            win.update_idletasks()
+            x0, y0, x1, y1 = screen.rect
+            cw, ch = win.winfo_reqwidth(), win.winfo_reqheight()
+            win.geometry(f"{cw}x{ch}+{x0 + (x1 - x0 - cw) // 2}+{y0 + (y1 - y0 - ch) // 2}")
+            win.deiconify()
+            win.lift()
+            self.screen_cards.append(win)
+
+    def close_screen_cards(self):
+        cards, self.screen_cards = self.screen_cards, []
+        for win in cards:
+            win.destroy()
+
+    def calibrate_screen(self, screen):
+        self.close_screen_cards()
+        if not self.camera_ready or self.calibrating:
+            return
+        x0, y0, x1, y1 = screen.rect
+        width, height = x1 - x0, y1 - y0
         win = tk.Toplevel(self)
         win.overrideredirect(True)
         win.attributes("-topmost", True)
-        win.geometry(f"{width}x{height}+0+0")
+        win.geometry(f"{width}x{height}+{x0}+{y0}")
         # Mid grey: a dark screen lights the face differently and widens the pupils,
         # so what is learned on it does not hold on an ordinary desktop.
         canvas = tk.Canvas(win, bg=CAL_BG, highlightthickness=0, cursor="none")
         canvas.pack(fill="both", expand=True)
         win.bind("<Escape>", lambda e: self.finish_calibration(None))
         win.focus_force()
-        self.cal = {"win": win, "canvas": canvas, "size": (width, height), "samples": {}, "repeats": {}, "states": [],
+        self.cal = {"win": win, "canvas": canvas, "screen": screen, "size": (width, height), "samples": {}, "repeats": {}, "states": [],
                     # Shuffled, so slow slouching during calibration is not learned as screen position.
                     "dots": random.sample(CALIBRATION, len(CALIBRATION))}
         self.face_rows.clear()
@@ -2776,6 +2827,11 @@ class Panel(tk.Tk):
         canvas.create_text(width/2, height/2, fill=CAL_INK, font=ui_font(15), justify="center",
                            text=self.t("cal_intro"))
         self.after(2600, lambda: self.calibration_dot(0))
+
+    def screen_scale(self, screen):
+        """Size factor for what is drawn on a monitor. Tk itself only knows the primary one's."""
+        main = self.looks.screens[0]
+        return self.winfo_fpixels("1i") / 96 * (1. if screen.primary else screen.dpi / main.dpi)
 
     def calibration_dot(self, index, started=None):
         cal = self.cal
@@ -2794,7 +2850,7 @@ class Panel(tk.Tk):
         started = now if started is None else started
         width, height = cal["size"]
         x, y = cal["dots"][index][0] * width, cal["dots"][index][1] * height
-        scale = self.winfo_fpixels("1i") / 96
+        scale = self.screen_scale(cal["screen"])
         r = 10 * scale + max(0., SETTLE - (now - started)) * 28 * scale
         c = cal["canvas"]
         c.delete("all")
@@ -2833,24 +2889,22 @@ class Panel(tk.Tk):
             self.visuals.put(("Calibration failed: face not found", False, None))
             return
         import numpy as np
-        self.gaze_model = gaze.fit(np.vstack(list(samples.values())),
-                                   np.vstack([np.tile(d, (len(r), 1)) for d, r in samples.items()]))
+        model = gaze.fit(np.vstack(list(samples.values())),
+                         np.vstack([np.tile(d, (len(r), 1)) for d, r in samples.items()]))
         after = gaze.dot_errors(samples)
         self.diag.log(ev="gaze_cal", t=round(time.monotonic(), 3), state=[round(float(v), 4) for v in np.median(cal["states"], axis=0)],
                       added=[[round(v) for v in d] for d in list(samples)[len(CALIBRATION):]], repeated=[[round(v) for v in d] for d in cal["repeats"]],
                       before=round(float(np.median(list(cal["errors"].values())))) if all(map(math.isfinite, cal["errors"].values())) else None,
                       after=round(float(np.median(list(after.values())))),
                       dots=[[round(d[0]), round(d[1]), round(e)] for d, e in after.items()])
-        self.drift.reset()
-        gaze.save(self.gaze_model)
+        self.looks.set_model(cal["screen"], model)
         self._refresh_gaze_status()
-        self.start_finish()
+        self.start_finish(cal["screen"])
 
-    def start_finish(self):
+    def start_finish(self, screen):
         """Four clicks on the ordinary desktop, with the hand on the mouse, take
         out the shift between the calibration screen and normal use."""
-        width, height = user.GetSystemMetrics(0), user.GetSystemMetrics(1)
-        scale = self.winfo_fpixels("1i") / 96
+        scale = self.screen_scale(screen)
         size = round(56 * scale)
         win = tk.Toplevel(self)
         win.overrideredirect(True)
@@ -2860,7 +2914,7 @@ class Panel(tk.Tk):
         m, d = size / 2, 6 * scale
         canvas.create_oval(4, 4, size - 4, size - 4, outline=ACCENT, width=2)
         canvas.create_oval(m - d, m - d, m + d, m + d, fill=ACCENT, outline="")
-        self.finish = {"win": win, "index": 0, "size": size, "screen": (width, height),
+        self.finish = {"win": win, "index": 0, "size": size, "screen": screen.rect,
                        "since": time.monotonic(), "clicked": None}
         canvas.bind("<Button-1>", self.finish_click)
         self.place_finish()
@@ -2868,8 +2922,8 @@ class Panel(tk.Tk):
 
     def place_finish(self):
         f = self.finish
-        (x, y), (width, height), size = FINISH[f["index"]], f["screen"], f["size"]
-        f["win"].geometry(f"{size}x{size}+{round(x * width - size / 2)}+{round(y * height - size / 2)}")
+        (x, y), (x0, y0, x1, y1), size = FINISH[f["index"]], f["screen"], f["size"]
+        f["win"].geometry(f"{size}x{size}+{x0 + round(x * (x1 - x0) - size / 2)}+{y0 + round(y * (y1 - y0) - size / 2)}")
         f["win"].lift()
         f["since"], f["clicked"] = time.monotonic(), None
 
@@ -2896,12 +2950,17 @@ class Panel(tk.Tk):
             else:
                 self.end_finish()
 
-    def end_finish(self):
+    def end_finish(self, done=True):
         f, self.finish = self.finish, None
         if f is None:
             return
         f["win"].destroy()
+        if not done:
+            return
         self.result = self.t("msg_cal_done", key=self.hint_key_name())
+        if not all(map(self.looks.calibrated, self.looks.screens)):
+            self.open_screen_cards()    # offer the other monitors
+            return
         self.overlay.notice(self.t("msg_cal_toast"), self.t("cal_learns"), awake=True, ms=4500)
 
     def dispatch(self):
@@ -2960,14 +3019,20 @@ class Panel(tk.Tk):
                 self.cam_mode_label.configure(text=mode_txt)
             self._refresh_run_state()
         self._animate_sleep()
+        now_scr = time.monotonic()
         for i,key in enumerate((0x77,0x78)):
             down = bool(user.GetAsyncKeyState(key) & 0x8000)
             if not self.binding_hint_key and down and not self.keys[i] and (i==0 or self.enabled):
                 self.switch()
             self.keys[i] = down
         self.poll_finish()
+        if now_scr - self.screens_at > 2. and not self.calibrating and self.finish is None:
+            self.screens_at = now_scr
+            if self.looks.refresh():
+                self.close_screen_cards()
+                self._refresh_gaze_status()
         mouse_now = bool(user.GetAsyncKeyState(0x01) & 0x8000)
-        if (mouse_now and not self.mouse_down and self.gaze_model is not None and self.camera_ready
+        if (mouse_now and not self.mouse_down and self.gaze_ready and self.camera_ready
                 and not self.calibrating and self.finish is None and not self.pointer.active
                 and time.monotonic() - self.own_click_at > .4):
             pt_click = wintypes.POINT()
@@ -3003,10 +3068,10 @@ class Panel(tk.Tk):
                 rescan = self.hint_mode is not None or self.hint_gaze_req or self.hint_busy
                 if rescan:
                     self.close_hints()
-                if not self.camera_ready and self.gaze_model is not None:
+                if not self.camera_ready and self.gaze_ready:
                     self.result = self.t("no_camera")
                     self.overlay.notice(self.t("no_camera"), self.t("no_camera_tip"))
-                elif self.gaze_model is not None:
+                elif self.gaze_ready:
                     self.hint_no_face = 0
                     self.hint_gaze_req = True
                     self.hint_gaze_since = time.monotonic()
@@ -3019,7 +3084,11 @@ class Panel(tk.Tk):
             self.hint_key_down = hk_down
         while not self.hint_queue.empty():
             ev = self.hint_queue.get_nowait()
-            if ev[0] == "ready":
+            if ev[0] == "elsewhere":
+                if ev[1] == self.hint_seq:
+                    self.result = f"{self.t('other_screen')} · {self.t('other_screen_tip')}"
+                    self.overlay.notice(self.t("other_screen"), self.t("other_screen_tip"))
+            elif ev[0] == "ready":
                 _, ev_seq, gaze_pt, rects, info = ev
                 if ev_seq != self.hint_seq or not self.click_hints_on:
                     continue
@@ -3059,7 +3128,7 @@ class Panel(tk.Tk):
                         click_at(*target_pt)
                         if self.park_cursor_on:
                             self.after(60, lambda p=target_pt: self._park_cursor_after_click(p))
-                        self.drift.observe(mode["gaze"], target_pt)
+                        self.looks.observe(mode["gaze"], target_pt)
                         label = items[0][0] if tag == "ENTER" else tag
                         self.result = f"{vk_label(self.hint_vk)} → clicked {label}"
                 elif tag == "CANCEL":
@@ -3127,7 +3196,7 @@ class Panel(tk.Tk):
             sp_state = user.GetAsyncKeyState(0x20)
             sp_down = bool(sp_state & 0x8000)
             if not self.space_down and bool(sp_state & 0x8001) and self.refine_target is None:
-                if self.gaze_model is not None:
+                if self.gaze_ready:
                     pt_cur = wintypes.POINT()
                     if user.GetCursorPos(ctypes.byref(pt_cur)):
                         self.refine_rows = []
@@ -3141,12 +3210,13 @@ class Panel(tk.Tk):
                 self.refine_target = None
                 self.refine_rows = []
                 if len(rows_add) >= 4:
-                    import numpy as np
-                    raw = np.median(gaze.predict(self.gaze_model, np.asarray(rows_add)), axis=0)
-                    self.drift.align(raw, target_xy)
+                    learned = self.looks.learn(rows_add, target_xy, trusted=True)
                     self.test_smoother.reset()
-                    self.diag.log(ev="gaze_align", t=round(time.monotonic(), 3), state=self.refine_state, raw=[round(float(v)) for v in raw], target=[round(v) for v in target_xy])
-                    self.overlay.show(f"Gaze realigned at ({round(target_xy[0])}, {round(target_xy[1])})", True, None)
+                    if learned is None:
+                        self.overlay.show(self.t("other_screen"), False, None)
+                    else:
+                        self.diag.log(ev="gaze_align", t=round(time.monotonic(), 3), state=self.refine_state, raw=[round(float(v)) for v in learned[0]], target=[round(v) for v in target_xy])
+                        self.overlay.show(f"Gaze realigned at ({round(target_xy[0])}, {round(target_xy[1])})", True, None)
                 else:
                     self.overlay.show("Refine failed: keep looking at cursor", False, None)
             self.overlay.gaze_dot(self.test_gaze_pt)
