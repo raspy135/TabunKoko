@@ -6,9 +6,9 @@
 
 **TabunKoko** (多分ココ, "probably here") puts click hints only where you're looking.<br>It works with an ordinary webcam and saves you all those little trips to the mouse.
 
-<a href="../../releases"><img alt="release: v0.1.2" src="https://img.shields.io/badge/release-v0.1.2-f5d758?style=flat-square&labelColor=14110a"></a> <a href="licenses/THIRD_PARTY_NOTICES.md"><img alt="license: non-commercial" src="https://img.shields.io/badge/license-non--commercial-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="Windows: 10 / 11" src="https://img.shields.io/badge/Windows-10_%2F_11-f5d758?style=flat-square&labelColor=14110a"> <img alt="Python: 3.11" src="https://img.shields.io/badge/Python-3.11-f5d758?style=flat-square&labelColor=14110a&logo=python&logoColor=f5d758"> <img alt="camera: any webcam" src="https://img.shields.io/badge/camera-any_webcam-f5d758?style=flat-square&labelColor=14110a"> <a href="https://github.com/ut-vision/UniGaze"><img alt="eye tracking: UniGaze" src="https://img.shields.io/badge/eye_tracking-UniGaze-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="runs: 100% on your PC" src="https://img.shields.io/badge/runs-100%25_on_your_PC-f5d758?style=flat-square&labelColor=14110a">
+<a href="../../releases"><img alt="release: v0.1.3" src="https://img.shields.io/badge/release-v0.1.3-f5d758?style=flat-square&labelColor=14110a"></a> <a href="licenses/THIRD_PARTY_NOTICES.md"><img alt="license: non-commercial" src="https://img.shields.io/badge/license-non--commercial-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="Windows: 10 / 11" src="https://img.shields.io/badge/Windows-10_%2F_11-f5d758?style=flat-square&labelColor=14110a"> <img alt="Python: 3.11" src="https://img.shields.io/badge/Python-3.11-f5d758?style=flat-square&labelColor=14110a&logo=python&logoColor=f5d758"> <img alt="camera: any webcam" src="https://img.shields.io/badge/camera-any_webcam-f5d758?style=flat-square&labelColor=14110a"> <a href="https://github.com/ut-vision/UniGaze"><img alt="eye tracking: UniGaze" src="https://img.shields.io/badge/eye_tracking-UniGaze-f5d758?style=flat-square&labelColor=14110a"></a> <img alt="runs: 100% on your PC" src="https://img.shields.io/badge/runs-100%25_on_your_PC-f5d758?style=flat-square&labelColor=14110a">
 
-[**Download**](../../releases) · [Get started](#get-started) · [Troubleshooting](#troubleshooting) · [Hand gestures](#bonus-hand-gestures)
+[**Download**](../../releases) · [Get started](#get-started) · [Troubleshooting](#troubleshooting) · [Calibration](#calibration)
 
 </div>
 
@@ -23,6 +23,17 @@
 A webcam can't tell exactly which button you're looking at, so TabunKoko doesn't pretend to know. **Your eyes narrow it down to "probably around here", and one key picks the target.**
 
 Press <kbd>Right Alt</kbd> again to rescan, or <kbd>Esc</kbd> to cancel. It works across Windows, not only in the browser.
+
+### Switch windows by looking
+
+Look at a window behind the current one and **hold <kbd>Right Alt</kbd>** for half a second. It comes to the front. The window you're already in never counts, so a corner of the other one is enough.
+
+### More than a click
+
+Hold <kbd>Shift</kbd> while you press the letter and a short list opens instead: **right-click, double-click, drag, move the window**. Choose with <kbd>↑</kbd> <kbd>↓</kbd> and press <kbd>Enter</kbd>.
+
+- **Drag and move the window:** an outline follows your eyes. Look where it should go, adjust with the arrow keys if you like, and press <kbd>Enter</kbd>.
+- **No title bar?** Many apps can be moved by an empty spot you can't see. A letter appears there too, and its list can also move the window left, right or to the middle without changing its size.
 
 ## Get started
 
@@ -41,55 +52,25 @@ You need 64-bit Windows 10 or 11 and a webcam. The hotkey, GPU use and gaze sett
 |---|---|
 | "Windows protected your PC" | Choose "More info", then "Run anyway". It appears because the app isn't signed |
 | "Can't see your face" | Check where your camera is pointing |
+| It uses the wrong camera, or "No camera" | Open the settings (the gear icon), go to the Camera tab and choose your camera. If it's already chosen, close other apps that use it |
 | Letters show up in the wrong place | Keep using it for a bit, or calibrate again |
 
 ## Privacy
 
 Camera video and screen images are **processed only on your PC and are never saved or sent**. The app makes no network connections while it runs.
 
-To uninstall, delete the folder. If its path contains non-English characters, TabunKoko also copies about 16 MB of recognition files to `C:\ProgramData\TabunKoko`, so delete that too.
+To update, quit TabunKoko, extract the new ZIP and start it. Your settings and calibration are kept.
 
-## Bonus: hand gestures
+To uninstall, delete the folder and `%LOCALAPPDATA%\TabunKoko`, where your settings and calibration are. If the folder's path contains non-English characters, TabunKoko also copies about 16 MB of recognition files to `C:\ProgramData\TabunKoko`, so delete that too.
 
-You can also switch windows by swiping your hand in front of the camera. Gestures are off until you turn them on.
+## Calibration
 
-<details>
-<summary><b>Show the details</b></summary>
-
-<br>
-
-Turn gestures on or off with the button at the top right of the main window or <kbd>F8</kbd> (the button is yellow while they're on). <kbd>F9</kbd> pauses them. In the settings (the gear icon), choose your hand in the Gestures tab, and set up the preview and ignore zones in the Camera tab. "Test switch" tries a window switch without using your hand.
-
-**Switch windows.** Relax your fingers, then swipe left or right with your index finger extended or your hand open.
-
-- Windows come in Alt+Tab order: most recently used first, minimized ones included. The first swipe goes to the same window as a single Alt+Tab, whichever way you swipe.
-- The order stays fixed while you keep swiping, and swiping back returns you to where you came from. After A→B→C→D, swiping back gives D→A→B→C.
-- After about 5 seconds without a swipe, the next one starts again from the current Alt+Tab order, as if you had released Alt.
-
-**Jump to a text field.** Hold up only your index and middle fingers for about 0.36 seconds to focus an editable field in the current app. Relax your fingers and repeat for the next field. The app has to expose its fields through Windows UI Automation.
-
-**Gaze pointer.** Open your other hand (the left one by default) and hold it still for about 0.3 seconds.
-
-- The cursor jumps to where you're looking. Move your open hand to fine-tune it like a touchpad: slow for precision, fast for distance.
-- The clickable item under or next to the cursor gets a blue outline. Pinch your thumb and index finger to click it.
-- Look clearly somewhere else for 0.5 seconds and the cursor jumps again, but not while your hand is moving.
-- Close or lower your hand to stop. Without calibration, it still works as a hand-only pointer.
-
-**Calibration.** You look at 25 points in random order, plus up to 4 extra checks around any that were off. Then you look at and click 4 points on your normal screen. You can move your head naturally.
+You look at 25 points in random order, plus up to 4 extra checks around any that were off. Then you look at and click 4 points on your normal screen. You can move your head naturally.
 
 - Only numbers are saved, in `gaze_unigaze.json`. No images.
 - **Several monitors (experimental).** Press Calibrate and choose a monitor. Each one is calibrated on its own, and the app works out which one you're looking at. Skip the ones you don't need. I only have one monitor, so this was tested with simulated ones: please tell me how it goes.
 - When your posture changes, the app corrects the shift using your normal mouse clicks and hint clicks, stored as numbers in `gaze_unigaze_drift.json`.
 - To fix a shift right away, look at the cursor during "Test gaze" and press <kbd>Space</kbd>.
-
-**Good to know**
-
-- Gestures are ignored while you type and for about 0.5 seconds after the last key. Relax your hand once and they work again.
-- After a window switch or field jump, a small message appears at the bottom of the screen and the target flashes with a blue outline. It never takes focus or blocks clicks.
-- Either side of your hand works. Left and right are judged from the mirrored preview.
-- Results depend on how windows overlap and how well each app supports accessibility.
-
-</details>
 
 ## License
 

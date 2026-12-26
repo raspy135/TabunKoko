@@ -11,18 +11,21 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from PIL import Image, ImageTk
+import action_menu
+import cameras
 from diag_log import DiagLogger
 from engine import palm_dorsal, pinch_gap
-from focus_actions import FocusActions, WindowTrail, swipe_preview, user
+from focus_actions import FocusActions, WindowTrail, looked_at, swipe_preview, user
 from gaze_click import (AUTO_TIMEOUT, KEYS, CandidateOverlay, HotkeyCapture,
-                        VALID_DETECTORS, available_detectors, find_candidates, release_modifiers, ui_detector, use_detector)
+                        VALID_DETECTORS, available_detectors, find_candidates, moves_window, release_modifiers, ui_detector, use_detector)
 from i18n import VALID_LANGS, resolve_lang, tr
 from overlay import Overlay
 from pointer import GazePointer, HandNudge, center
 import gaze
-from screens import ScreenGaze, screen_at
+from screens import ScreenGaze, scale_at, screen_at
 from switcher import click_at, desktop_bounds
 from typing_guard import TypingGuard
+import user_data
 from ui_widgets import (ACCENT, BG, BORDER, BORDER_HI, CARD, CARD_2, DIM, IDLE,
                         LIVE, MUTED, TEXT, VIEWPORT_BG, WARN, Card, LiveDot,
                         PillButton, ToggleSwitch, WarmSlider, dpi_scale,
@@ -506,8 +509,8 @@ HAND_BONES = (
 # Minimum apparent palm size (in 640px-equivalent camera pixels) to accept a hand.
 RANGE_PRESETS = (("Near", 64.), ("Desk", 48.), ("Far", 36.), ("Off", 0.))
 RANGE_MAP = dict(RANGE_PRESETS)
-ZONES_STORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ignore_zones.json")
-SETTINGS_STORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+ZONES_STORE = os.path.join(user_data.FOLDER, "ignore_zones.json")
+SETTINGS_STORE = os.path.join(user_data.FOLDER, "settings.json")
 # Esc, F8, F9, plus Windows IME virtual state VKs (e.g. 0x19 VK_KANJI can report stuck 0x8000 on JP IME)
 RESERVED_VKS = {0x1B, 0x77, 0x78, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1F, 0xE5, 0xF3, 0xF4}
 VK_NAMES = {
@@ -545,10 +548,14 @@ DEFAULT_SETTINGS = {
     "lang": "auto",
     "debug_log_on": False,
     "cam_res": "auto",
+    "cam_id": "",       # "" = automatic
+    "cam_name": "",     # shown while the chosen camera is unplugged
     "use_gpu_on": True,
     "detector": "aether",
     "zone_mode": "block",
+    "gestures_ui": False,   # hand gestures still work but are hidden; true in settings.json brings them back
 }
+HOLD = .5           # s: the hint key held this long switches to the window being looked at
 VALID_CAM_RES = ("auto", "1080p", "720p", "480p")
 VALID_ZONE_MODES = ("block", "palm")
 
@@ -583,7 +590,7 @@ def load_settings(path=SETTINGS_STORE):
             return cfg
         if raw.get("side") in ("Right", "Left"):
             cfg["side"] = raw["side"]
-        for key in ("swipe_on", "pointer_hand_on", "spatial_switch_on", "show_video_on", "click_hints_on", "park_after_click", "palm_only_on", "debug_log_on", "use_gpu_on"):
+        for key in ("swipe_on", "pointer_hand_on", "spatial_switch_on", "show_video_on", "click_hints_on", "park_after_click", "palm_only_on", "debug_log_on", "use_gpu_on", "gestures_ui"):
             if key in raw and isinstance(raw[key], bool):
                 cfg[key] = raw[key]
         if "hint_vk" in raw and isinstance(raw["hint_vk"], int):
@@ -607,6 +614,9 @@ def load_settings(path=SETTINGS_STORE):
             cfg["lang"] = raw["lang"]
         if raw.get("cam_res") in VALID_CAM_RES:
             cfg["cam_res"] = raw["cam_res"]
+        if isinstance(raw.get("cam_id"), str) and raw["cam_id"]:
+            cfg["cam_id"] = raw["cam_id"]
+            cfg["cam_name"] = str(raw.get("cam_name") or raw["cam_id"])
         if raw.get("detector") in VALID_DETECTORS:
             cfg["detector"] = raw["detector"]
         if raw.get("zone_mode") in VALID_ZONE_MODES:
@@ -1186,8 +1196,10 @@ def configure_camera(cap, cv2_mod, clock=time.monotonic, log=None, pref="auto"):
             if log:
                 log(ev="cam_probe", req=[req_w, req_h, req_fps], rep_w=round(rep_w), skip="width")
             continue
-        for _ in range(3):
-            cap.read()
+        if not any([cap.read()[0] for _ in range(3)]):
+            if log:
+                log(ev="cam_probe", req=[req_w, req_h, req_fps], skip="no_frames")
+            continue        # each failed read can take a second
         t0 = clock()
         ok_count = 0
         last_shape = None
@@ -1280,6 +1292,10 @@ class Panel(tk.Tk):
         self.binding_hint_key = False
         self.bind_prev_down = set()
         self.hint_mode = None
+        self.action = None          # the open list of proposals
+        self.hold_since = None      # the hint key went down then and may still become a window switch
+        self.switch_next = False    # held before the gaze was known
+        self.hint_from = None       # where the last hints were looked for
         self.hint_queue = queue.Queue()
         self.hint_gaze_req = False
         self.hint_gaze_since = 0.
@@ -1291,6 +1307,7 @@ class Panel(tk.Tk):
         self.pointer_hand_on = saved["pointer_hand_on"]
         self.spatial_switch_on = saved["spatial_switch_on"]
         self.show_video_on = saved["show_video_on"]
+        self.gestures_ui = saved["gestures_ui"]
         self.click_hints_on = saved["click_hints_on"]
         self.park_cursor_on = saved["park_after_click"]
         self.palm_only_on = saved["palm_only_on"]
@@ -1304,11 +1321,16 @@ class Panel(tk.Tk):
         self.lang = resolve_lang(self.lang_pref)
         self.debug_log_on = saved["debug_log_on"]
         self.cam_res = saved["cam_res"]
+        self.cam_id, self.cam_name = saved["cam_id"], saved["cam_name"]
+        self.cam_active = None      # name of the camera in use
+        self.shown_failed = False
+        self.cam_failed = False     # gave up; choosing a camera or a resolution tries again
         self.cam_reload = threading.Event()
         self.diag = DiagLogger(enabled=self.debug_log_on)
         self.settings_open = False
         self.active_tab = "gesture"
         self.guard = TypingGuard(ignored_vk=self.hint_vk)
+        self.guard.quiet = lambda: self.click_hints_on and not self.binding_hint_key
         self.guard.watch()
 
         self._i18n_labels = {}
@@ -1331,7 +1353,8 @@ class Panel(tk.Tk):
         self.settings_btn.pack(side="right")
         self.gesture_btn = PillButton(header, self.t("gesture_off"), self.switch, variant="secondary", selected=False,
                                       disabled=True, bg=BG, padx=9, pady=5, radius=8, font=ui_font(8, "bold"))
-        self.gesture_btn.pack(side="right", padx=(0, 8))
+        if self.gestures_ui:
+            self.gesture_btn.pack(side="right", padx=(0, 8))
 
         self._build_gaze_panel(body)
 
@@ -1345,8 +1368,10 @@ class Panel(tk.Tk):
         self._apply_lang()
         self.overlay = Overlay(self, (CARD, BORDER_HI, TEXT, MUTED, ACCENT, WARN))
         self.hint_overlay = CandidateOverlay(self, (CARD, BORDER_HI, TEXT, MUTED, ACCENT, WARN))
+        self.path_overlay = action_menu.ActionOverlay(self, (CARD, BORDER_HI, TEXT, MUTED, ACCENT, WARN))
+        self.action_overlay = action_menu.ActionOverlay(self, (CARD, BORDER_HI, TEXT, MUTED, ACCENT, WARN))
         self.after(50, lambda: self.apply_dwm_dark(self))
-        self.capture_thread = threading.Thread(target=self.capture, daemon=True)
+        self.capture_thread = threading.Thread(target=self.run_camera, daemon=True)
         self.capture_thread.start()
         threading.Thread(target=self.dispatch,daemon=True).start()
         self.protocol("WM_DELETE_WINDOW",self.close)
@@ -1438,7 +1463,7 @@ class Panel(tk.Tk):
         tab_bar.pack(fill="x", pady=(8, 0))
         self.tab_buttons = {}
         self.tab_lines = {}
-        for key in ("gesture", "camera", "general"):
+        for key in ("gesture", "camera", "general")[0 if self.gestures_ui else 1:]:
             col = tk.Frame(tab_bar, bg=BG)
             col.pack(side="left", padx=(0, 10))
             lbl = tk.Label(col, text=self.t(f"tab_{key}"), font=ui_font(9, "bold"), bg=BG, fg=MUTED, cursor="hand2", padx=4, pady=8)
@@ -1534,7 +1559,7 @@ class Panel(tk.Tk):
         self.tab_pages["camera"] = p_cam
         cam_hdr = tk.Frame(p_cam, bg=BG)
         cam_hdr.pack(fill="x", pady=(0, 12))
-        _lbl(cam_hdr, "sec_camera", font=ui_font(11, "bold"), bg=BG, fg=TEXT, anchor="w").pack(side="left")
+        _lbl(cam_hdr, "sec_camera" if self.gestures_ui else "sec_camera_only", font=ui_font(11, "bold"), bg=BG, fg=TEXT, anchor="w").pack(side="left")
         self.cam_mode_label = tk.Label(cam_hdr, text="", font=ui_font(8, "bold", mono=True), bg=BG, fg=DIM)
         self.cam_mode_label.pack(side="right", pady=(3, 0))
 
@@ -1544,20 +1569,32 @@ class Panel(tk.Tk):
         preview_area = tk.Frame(vp_card, width=PREVIEW[0], height=PREVIEW[1], bg=VIEWPORT_BG)
         preview_area.pack()
         self.preview = tk.Label(preview_area, bg=VIEWPORT_BG, fg=DIM, font=ui_font(9),
-                                text=self.t("init_camera"), anchor="center", cursor="crosshair")
+                                text=self.t("init_camera"), anchor="center", cursor="crosshair" if self.gestures_ui else "")
         self.preview.place(relwidth=1, relheight=1)
         self.ignore_zones = load_ignore_zones()
         self.drag_zone = None
-        self.preview.bind("<ButtonPress-1>", self._zone_press)
-        self.preview.bind("<B1-Motion>", self._zone_drag)
-        self.preview.bind("<ButtonRelease-1>", self._zone_release)
-        self.preview.bind("<Button-3>", lambda e: self.clear_ignore_zones())
+        if self.gestures_ui:
+            self.preview.bind("<ButtonPress-1>", self._zone_press)
+            self.preview.bind("<B1-Motion>", self._zone_drag)
+            self.preview.bind("<ButtonRelease-1>", self._zone_release)
+            self.preview.bind("<Button-3>", lambda e: self.clear_ignore_zones())
 
         r_vid = tk.Frame(p_cam, bg=BG)
-        r_vid.pack(fill="x", pady=(0, 12))
+        if self.gestures_ui:    # without them the video always shows here
+            r_vid.pack(fill="x", pady=(0, 12))
         _lbl(r_vid, "lbl_show_video", font=ui_font(10), bg=BG, fg=TEXT).pack(side="left")
         self.video_switch = ToggleSwitch(r_vid, value=self.show_video_on, command=self.toggle_show_video, bg=BG)
         self.video_switch.pack(side="right")
+
+        r_dev = tk.Frame(p_cam, bg=BG)
+        r_dev.pack(fill="x", pady=(0, 12))
+        _lbl(r_dev, "lbl_cam_device", font=ui_font(10), bg=BG, fg=TEXT).pack(side="left")
+        self.cam_btn = PillButton(r_dev, self._camera_text(), self.open_camera_menu, variant="secondary", bg=BG,
+                                  padx=10, pady=4, radius=7, font=ui_font(8, "bold"))
+        self.cam_btn.pack(side="right")
+        self.cam_menu = tk.Menu(self.settings_win, tearoff=0, bg=CARD_2, fg=TEXT, activebackground=BORDER_HI,
+                                activeforeground=TEXT, selectcolor=ACCENT, bd=0, font=ui_font(9))
+        self.cam_pick = tk.StringVar(self, self.cam_id)
 
         r_res = tk.Frame(p_cam, bg=BG)
         r_res.pack(fill="x", pady=(0, 12))
@@ -1572,7 +1609,10 @@ class Panel(tk.Tk):
             btn.pack(side="left")
             self.res_buttons[code] = btn
 
-        r_rng = tk.Frame(p_cam, bg=BG)
+        p_hand = tk.Frame(p_cam, bg=BG)     # what only matters for hands
+        if self.gestures_ui:
+            p_hand.pack(fill="x")
+        r_rng = tk.Frame(p_hand, bg=BG)
         r_rng.pack(fill="x", pady=(0, 4))
         _lbl(r_rng, "lbl_desk_range", font=ui_font(10), bg=BG, fg=TEXT).pack(side="left")
         self.range_label = tk.Label(r_rng, text=self._range_text(), width=6,
@@ -1581,12 +1621,12 @@ class Panel(tk.Tk):
         self.range_slider = WarmSlider(r_rng, value=self.min_palm_px, min_val=0, max_val=100, step=2,
                                        command=self.set_range_px, bg=BG, width=155)
         self.range_slider.pack(side="right", padx=(0, 8))
-        self.range_hint_label = tk.Label(p_cam, text=self.t("hint_desk_range"), font=ui_font(8),
+        self.range_hint_label = tk.Label(p_hand, text=self.t("hint_desk_range"), font=ui_font(8),
                                          bg=BG, fg=DIM, anchor="w", justify="left")
         self.range_hint_label.pack(fill="x", pady=(0, 12))
 
-        tk.Frame(p_cam, bg=BORDER, height=1).pack(fill="x", pady=(2, 12))
-        r_zn = tk.Frame(p_cam, bg=BG)
+        tk.Frame(p_hand, bg=BORDER, height=1).pack(fill="x", pady=(2, 12))
+        r_zn = tk.Frame(p_hand, bg=BG)
         r_zn.pack(fill="x")
         self.zone_label = tk.Label(r_zn, text="", font=ui_font(10), bg=BG, fg=TEXT)
         self.zone_label.pack(side="left")
@@ -1599,7 +1639,7 @@ class Panel(tk.Tk):
                                          padx=10, pady=4, radius=7, font=ui_font(8, "bold"))
         self.clear_zone_btn.pack(side="left", padx=(6, 0))
 
-        r_zm = tk.Frame(p_cam, bg=BG)
+        r_zm = tk.Frame(p_hand, bg=BG)
         r_zm.pack(fill="x", pady=(10, 0))
         _lbl(r_zm, "lbl_zone_mode", font=ui_font(10), bg=BG, fg=TEXT).pack(side="left")
         zm_tray = Card(r_zm, bg=CARD_2, border=BORDER, padx=2, pady=2)
@@ -1611,7 +1651,7 @@ class Panel(tk.Tk):
                              bg=CARD_2, padx=9, pady=3, radius=6, font=ui_font(8, "bold"))
             btn.pack(side="left")
             self.zone_mode_buttons[mode_id] = btn
-        _lbl(p_cam, "hint_zones", font=ui_font(8), bg=BG, fg=DIM, anchor="w", justify="left").pack(fill="x", pady=(8, 0))
+        _lbl(p_hand, "hint_zones", font=ui_font(8), bg=BG, fg=DIM, anchor="w", justify="left").pack(fill="x", pady=(8, 0))
 
         # ── Tab 4: General ──
         p_gen = tk.Frame(self.tab_host, bg=BG)
@@ -1659,11 +1699,13 @@ class Panel(tk.Tk):
         _lbl(p_gen, "sec_shortcuts", font=ui_font(10, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x", pady=(0, 8))
         sc_card = Card(p_gen, bg=CARD, border=BORDER, padx=12, pady=10)
         sc_card.pack(fill="x")
-        _lbl(sc_card, "sc_toggle", font=ui_font(9), bg=CARD, fg=MUTED, anchor="w").pack(fill="x", pady=(0, 4))
-        self.sc_hints_label = tk.Label(sc_card, text="", font=ui_font(9), bg=CARD, fg=MUTED, anchor="w")
+        sc_toggle = _lbl(sc_card, "sc_toggle", font=ui_font(9), bg=CARD, fg=MUTED, anchor="w")
+        if self.gestures_ui:
+            sc_toggle.pack(fill="x", pady=(0, 4))
+        self.sc_hints_label = tk.Label(sc_card, text="", font=ui_font(9), bg=CARD, fg=MUTED, anchor="w", justify="left")
         self.sc_hints_label.pack(fill="x")
 
-        self.select_tab("gesture")
+        self.select_tab("gesture" if self.gestures_ui else "camera")
 
     def choose_lang(self, pref):
         if pref not in VALID_LANGS:
@@ -1701,12 +1743,13 @@ class Panel(tk.Tk):
             btn.set_text(self.t(f"det_{kind}"))
         for code, btn in self.res_buttons.items():
             btn.set_text(self.t(f"res_{code}"))
+        self.cam_btn.set_text(self._camera_text())
         self.clear_log_btn.set_text(self.t("btn_clear_log"))
         other = self.t("hand_left" if self.side == "Right" else "hand_right")
         self.pointer_label.configure(text=self.t("lbl_other_pointer", other=other))
         self.sc_hints_label.configure(text=self.t("sc_hints", key=self.hint_key_name()))
         if not self.camera_ready:
-            self.preview.configure(text=self.t("init_camera"))
+            self.preview.configure(text=self.t("no_camera" if self.cam_failed else "init_camera"))
         if not self.binding_hint_key:
             self.hint_key_btn.set_text(self.hint_key_name())
         self._refresh_how()
@@ -1850,7 +1893,9 @@ class Panel(tk.Tk):
 
     def _refresh_state_label(self):
         """The header says whether looking and pressing the hotkey will work right now."""
-        if not self.camera_ready:
+        if self.cam_failed:
+            dot, key, fg = WARN, "st_no_camera", TEXT
+        elif not self.camera_ready:
             dot, key, fg = WARN, "preparing", MUTED
         elif self.testing_gaze:
             dot, key, fg = LIVE, "st_gaze_testing", ACCENT
@@ -1894,9 +1939,12 @@ class Panel(tk.Tk):
             "lang": self.lang_pref,
             "debug_log_on": self.debug_log_on,
             "cam_res": self.cam_res,
+            "cam_id": self.cam_id,
+            "cam_name": self.cam_name,
             "use_gpu_on": self.use_gpu_on,
             "detector": self.detector,
             "zone_mode": self.zone_mode,
+            "gestures_ui": self.gestures_ui,
         })
 
     def choose_zone_mode(self, mode_id):
@@ -1929,6 +1977,43 @@ class Panel(tk.Tk):
         self._warm_detector()
         self.result = self.t("msg_detector", name=self.t(f"det_{kind}"))
         self._save_settings()
+
+    def _camera_text(self):
+        name = self.cam_name if self.cam_id else self.t("cam_auto")
+        if not self.cam_id and self.cam_active:
+            name = f"{name} · {self.cam_active}"
+        return (name if len(name) <= 30 else name[:29] + "…") + "  ▾"
+
+    def open_camera_menu(self):
+        """List the cameras connected right now."""
+        menu = self.cam_menu
+        menu.delete(0, "end")
+        self.cam_pick.set(self.cam_id)
+        menu.add_radiobutton(label=self.t("cam_auto"), variable=self.cam_pick, value="",
+                             command=lambda: self.choose_camera("", ""))
+        found = cameras.list_cameras()
+        if found:
+            menu.add_separator()
+        for cam in found:
+            menu.add_radiobutton(label=cam.name, variable=self.cam_pick, value=cam.id,
+                                 command=lambda c=cam: self.choose_camera(c.id, c.name))
+        try:
+            menu.tk_popup(self.cam_btn.winfo_rootx(), self.cam_btn.winfo_rooty() + self.cam_btn.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def choose_camera(self, cam_id, name):
+        if self.calibrating or (cam_id == self.cam_id and not self.cam_failed):
+            return
+        changed = cam_id != self.cam_id
+        self.cam_id, self.cam_name, self.cam_active = cam_id, name, None
+        self.cam_btn.set_text(self._camera_text())
+        if changed:
+            self.looks.offsets.clear()      # measured from where the other camera stands
+        key = "msg_cam_device_cal" if changed and self.gaze_ready else "msg_cam_device"
+        self.result = self.t(key, name=name or self.t("cam_auto"))
+        self._save_settings()
+        self.cam_reload.set()
 
     def choose_cam_res(self, code):
         if code not in VALID_CAM_RES or code == self.cam_res:
@@ -1981,6 +2066,10 @@ class Panel(tk.Tk):
             btn.style(selected=(key == self.spatial_switch_on), variant="segment")
         self.result = self.t("msg_mode_pos" if self.spatial_switch_on else "msg_mode_alt")
         self._save_settings()
+
+    def video_shown(self):
+        """Without the gestures, the Camera tab shows the picture for as long as it is open."""
+        return self.show_video_on if self.gestures_ui else self.settings_open and self.active_tab == "camera"
 
     def toggle_show_video(self):
         self.show_video_on = bool(self.video_switch.get())
@@ -2061,17 +2150,160 @@ class Panel(tk.Tk):
             mode["capture"].stop()
             self._draw_gaze_viz(None)
         self.hint_overlay.hide()
+        if self.action is not None:
+            self.action["capture"].stop()
+            self.action = None
+        self.switch_next, self.hint_from = False, None
+        self.action_overlay.hide()
+        self.path_overlay.hide()
         if message:
             self.result = message
 
+    def open_actions(self, mode, rect, grab=False):
+        """Shift + letter: a list of other things to do there."""
+        if mode["capture"].thread is not None:
+            mode["capture"].thread.join(.3)     # until it lets go of Enter and Space
+        point, seq = center(rect), self.hint_seq
+        self.looks.observe(mode["gaze"], point)
+        capture = HotkeyCapture([], lambda tag: self.hint_queue.put(("action", seq, tag)), once=False, arrows=True)
+        capture.start()
+        hwnd = action_menu.window_at(point)
+        self.action = {"point": point, "rect": rect, "hwnd": hwnd, "found": self.actions_for(point, hwnd, grab), "chosen": 0,
+                       "carry": None, "box": None, "scale": max(1., scale_at(point)), "until": time.monotonic() + 20., "capture": capture}
+        self.result = self.t("act_pick")
+        self.draw_actions()
+
+    def actions_for(self, point, hwnd, grab=False):
+        """The same order everywhere, so that fingers can learn it. Only a place that holds the window differs."""
+        name = lambda tool: action_menu.Action(self.t("act_" + tool), tool)
+        if hwnd is None:
+            return [name(tool) for tool in ("right_click", "double_click", "carry_thing")]
+        if not grab and not moves_window(round(point[0]), round(point[1]), hwnd):
+            return [name(tool) for tool in ("right_click", "double_click", "carry_thing", "carry_window")]
+        moves = {}
+        if not user.IsZoomed(wintypes.HWND(hwnd)):
+            box = action_menu.frame(hwnd)
+            moves = action_menu.same_size_moves(box, action_menu.work_area(center(box)))
+        return ([name("carry_window")] + [action_menu.Action(self.t("act_move_" + side), "place_window", (left, box[1]))
+                                          for side, left in moves.items()] + [name("double_click"), name("right_click")])
+
+    def draw_actions(self):
+        a = self.action
+        found = a["found"]
+        self.action_overlay.list(a["rect"], [f.label for f in found], a["chosen"], a["scale"], action_menu.work_area(a["point"]))
+        to = found[a["chosen"]].to
+        if to is None:
+            self.path_overlay.hide()
+        else:       # the window goes as far as the arrow is long
+            left, top = action_menu.frame(a["hwnd"])[:2]
+            self.path_overlay.arrow(a["point"], (a["point"][0] + to[0] - left, a["point"][1] + to[1] - top), a["scale"])
+
+    def action_event(self, tag):
+        a = self.action
+        if tag == "CANCEL":
+            self.close_hints(self.t("act_cancel"))
+        elif a["carry"] is not None:
+            self.carry_key(tag)
+        elif tag in ("UP", "DOWN"):
+            a["chosen"] = (a["chosen"] + (1 if tag == "DOWN" else -1)) % len(a["found"])
+            a["until"] = time.monotonic() + 20.
+            self.draw_actions()
+        elif tag == "ENTER":
+            self.run_action(a["found"][a["chosen"]], a["chosen"])
+
+    def run_action(self, action, rank):
+        self.diag.log(ev="action", ts=round(time.time()), did=action.tool, rank=rank)
+        if action.tool.startswith("carry_"):
+            return self.start_carry(action.tool)
+        point, hwnd = self.action["point"], self.action["hwnd"]
+        self.close_hints(action.label)
+        def work():
+            time.sleep(.04)     # the list and the arrow must be gone first
+            self.own_click_at = time.monotonic()
+            if not action_menu.run(action, point, hwnd):
+                self.result = self.t("carry_refused")
+            self.own_click_at = time.monotonic()
+        threading.Thread(target=work, daemon=True).start()
+
+    def start_carry(self, tool):
+        """No model to say where it goes: an outline follows the eyes, Enter puts it there."""
+        a = self.action
+        rect, hwnd = a["rect"], a["hwnd"]
+        if tool == "carry_window":
+            kind, size, start = "move", action_menu.window_size(hwnd), center(action_menu.frame(hwnd))
+        else:
+            kind, start = "drag", a["point"]
+            size = max(24, round(rect[2] - rect[0])), max(24, round(rect[3] - rect[1]))
+        self.test_smoother.reset()
+        self.test_gaze_pt = None
+        self.path_overlay.hide()
+        a["carry"] = action_menu.Carry(kind, start, size, a["scale"], hwnd)
+        self.result = self.t("carry_tip")
+        self.poll_carry()
+
+    def carry_key(self, tag):
+        carry = self.action["carry"]
+        ways = {"LEFT": (-1, 0), "RIGHT": (1, 0), "UP": (0, -1), "DOWN": (0, 1)}
+        if tag in ways:
+            carry.nudge(*ways[tag])
+            return
+        if tag != "ENTER":
+            return
+        self.close_hints()
+        def drop():
+            time.sleep(.04)     # the outline must be gone before anything is dropped there
+            self.own_click_at = time.monotonic()
+            done = carry.drop()
+            self.own_click_at = time.monotonic()
+            self.result = self.t("carry_done" if done else "carry_refused")
+        threading.Thread(target=drop, daemon=True).start()
+
+    def poll_carry(self):
+        a = self.action
+        carry = a["carry"] if a is not None else None
+        if carry is None:
+            return
+        a["until"] = carry.until
+        if self.gaze_ready:
+            carry.look(self.test_gaze_pt)
+        box = carry.box()
+        if box != a["box"]:
+            a["box"] = box
+            self.action_overlay.outline(box, self.t("carry_tip"), carry.scale)
+
+    def carrying(self):
+        a = self.action     # one read: the camera thread asks too
+        return a is not None and a["carry"] is not None
+
     def start_hint_search(self, gaze_pt, seq=None):
         seq = self.hint_seq if seq is None else seq
+        self.hint_from = gaze_pt
+        if self.switch_next:
+            self.hint_queue.put(("switch", seq, gaze_pt))
         self.hint_busy = True
         def worker():
             info = {}
             rects = find_candidates(gaze_pt, info=info)
             self.hint_queue.put(("ready", seq, gaze_pt, rects, info))
         threading.Thread(target=worker, daemon=True).start()
+
+    def hold_to_switch(self, point=None):
+        """The hint key is still down: go to the window being looked at, never the active one."""
+        self.hold_since = None
+        point = point or self.hint_from
+        if point is None:
+            self.switch_next = self.hint_gaze_req
+            return
+        target = looked_at(point, max(1., scale_at(point)))
+        self.diag.log(ev="hold", ts=round(time.time()), switch=target is not None)
+        self.close_hints(" ")
+        if target is None:
+            self.overlay.show(self.t("no_other_window"), False, None)
+        else:
+            try:
+                self.commands.put_nowait((self.epoch, ("look", target), target, time.monotonic()))
+            except queue.Full:
+                pass    # still busy with the last switch
 
     def set_speed(self, val):
         self.pointer_speed = round(min(2.0, max(.5, float(val))), 1)
@@ -2208,32 +2440,23 @@ class Panel(tk.Tk):
 
     def _open_camera(self, cv2):
         pref = self.cam_res
-        cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-        backend = "DSHOW"
-        if not cap.isOpened():
-            cap.release()
-            cap = cv2.VideoCapture(0, cv2.CAP_MSMF)
-            backend = "MSMF"
-        cam_w, cam_h, cam_fps = configure_camera(cap, cv2, log=self.diag.log, pref=pref)
-        if backend == "DSHOW" and pref != "480p" and cam_w < 1000:
-            cap.release()
-            cap_msmf = cv2.VideoCapture(0, cv2.CAP_MSMF)
-            if cap_msmf.isOpened():
-                mw, mh, mfps = configure_camera(cap_msmf, cv2, log=self.diag.log, pref=pref)
-                if mw >= cam_w:
-                    cap, backend = cap_msmf, "MSMF"
-                    cam_w, cam_h, cam_fps = mw, mh, mfps
-                else:
-                    cap_msmf.release()
-                    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-                    cam_w, cam_h, cam_fps = configure_camera(cap, cv2, log=self.diag.log, pref=pref)
-            else:
-                cap_msmf.release()
-                cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-                cam_w, cam_h, cam_fps = configure_camera(cap, cv2, log=self.diag.log, pref=pref)
-        self.camera_mode = (cam_w, cam_h, cam_fps)
-        self.diag.log(ev="cam_mode", backend=backend, pref=pref, w=cam_w, h=cam_h, fps=cam_fps)
-        return LatestFrameGrabber(cap), cam_w, cam_h, cam_fps
+        camera, cap, backend, mode = cameras.open_chosen(
+            cv2, self.cam_id, lambda c: configure_camera(c, cv2, log=self.diag.log, pref=pref), small_ok=pref == "480p")
+        self.cam_active = camera.name
+        self.camera_mode = mode
+        self.diag.log(ev="cam_mode", backend=backend, pref=pref, w=mode[0], h=mode[1], fps=mode[2])
+        return (LatestFrameGrabber(cap), *mode)
+
+    def run_camera(self):
+        """Watch the camera. After a failure, wait until a camera or resolution is chosen and try again."""
+        while not self.stop.is_set():
+            self.cam_reload.clear()
+            self.cam_failed = False
+            self.capture()
+            self.camera_mode = None
+            self.cam_failed = not self.stop.is_set()
+            while not self.stop.is_set() and not self.cam_reload.wait(.2):
+                pass
 
     def capture(self):
         grabber = None
@@ -2308,6 +2531,9 @@ class Panel(tk.Tk):
                         self.camera_ready = False
                         grabber.release()
                         grabber, cam_w, cam_h, cam_fps = self._open_camera(cv2)
+                        gaze_warmup.clear()
+                        hint_gaze_warmup.clear()
+                        click_rows.clear()
                         idle_every = 12 if cam_fps >= 45 else IDLE_EVERY
                         gaze_net.reset_filters()
                         motion_wake.reset()
@@ -2317,8 +2543,8 @@ class Panel(tk.Tk):
                     # While paused or idle with no hand in view, skip most frames
                     # to save CPU — but wake IMMEDIATELY on the first frame motion appears.
                     need_hands = self.enabled and (self.swipe_on or self.pointer_hand_on)
-                    busy = (not self.camera_ready or self.calibrating or self.testing_gaze or self.show_video_on
-                            or self.drag_zone is not None or self.pointer.active or self.hint_gaze_req
+                    busy = (not self.camera_ready or self.calibrating or self.testing_gaze or self.video_shown()
+                            or self.drag_zone is not None or self.pointer.active or self.hint_gaze_req or self.carrying()
                             or self.click_learn is not None)
                     now_read = time.monotonic()
                     if not busy and (not self.enabled or not need_hands or now_read - seen > IDLE_AFTER):
@@ -2362,11 +2588,11 @@ class Panel(tk.Tk):
                     too_far = False
                     near_face_main = False
                     # Show either the live mirrored camera feed or pure black warm-yellow skeleton.
-                    if self.show_video_on:
+                    if self.video_shown():
                         dots = cv2.resize(rgb, PREVIEW, interpolation=cv2.INTER_AREA)
                     else:
                         dots = np.full((PREVIEW[1], PREVIEW[0], 3), (8, 8, 10), np.uint8)
-                    zones_now = self.ignore_zones
+                    zones_now = self.ignore_zones if self.gestures_ui else []
                     zone_mode = self.zone_mode
                     z_col = (245, 200, 75) if zone_mode == "palm" else (220, 90, 90)
                     z_txt_col = (250, 215, 110) if zone_mode == "palm" else (235, 130, 130)
@@ -2526,7 +2752,7 @@ class Panel(tk.Tk):
                                          and (not self.pointer.jumped or self.pointer.auto_rejump))
                     need_field_gaze = (self.enabled and pose == "two"
                                        and self.gaze_ready and not recog.latched)
-                    need_test_gaze = (self.testing_gaze and self.gaze_ready)
+                    need_test_gaze = ((self.testing_gaze or self.carrying()) and self.gaze_ready)
                     need_hint_gaze = (self.click_hints_on and self.hint_gaze_req and self.gaze_ready)
                     # An ordinary mouse click shows where the user is looking: compare the
                     # next few frames with it to follow posture changes.
@@ -2726,6 +2952,10 @@ class Panel(tk.Tk):
                                          if self.pointer.active else None)
                     self.latest = Image.fromarray(dots), ui_pose, recog.latched, typing, self.pointer.active, too_far, near_face_main
                     self.camera_ready = True
+        except cameras.CameraMissing:
+            self.result = self.t("cam_missing", name=self.cam_name)
+        except cameras.CameraSilent:
+            self.result = self.t("cam_silent", name=self.cam_name or self.t("sec_camera_any"))
         except Exception as exc:
             self.result = str(exc)
         finally:
@@ -2976,14 +3206,18 @@ class Panel(tk.Tk):
                 except queue.Empty:
                     continue
                 def valid():
-                    return (self.enabled or cmd == "test") and self.epoch == epoch and time.monotonic()-issued < 2
+                    look = isinstance(cmd, tuple) and cmd[0] == "look"      # works without gestures
+                    return look or (self.enabled or cmd == "test") and self.epoch == epoch and time.monotonic()-issued < 2
                 if valid() and hwnd:
                     try:
                         if session != epoch or cmd == "test":
                             actions.trail = WindowTrail()
                             self.trail_ref = actions.trail
                             session = None if cmd == "test" else epoch
-                        if isinstance(cmd, tuple) and cmd[0] == "activate":
+                        if isinstance(cmd, tuple) and cmd[0] == "look":
+                            name, arrow = "Hold", "→  "
+                            text, rect, ok = actions.activate(cmd[1], valid)
+                        elif isinstance(cmd, tuple) and cmd[0] == "activate":
                             name, arrow = "App list", "→  "
                             text, rect, ok = actions.run(cmd, hwnd, valid)
                         elif isinstance(cmd, tuple) and cmd[0] == "spatial":
@@ -3011,8 +3245,15 @@ class Panel(tk.Tk):
             comtypes.CoUninitialize()
 
     def poll(self):
+        if self.cam_failed != self.shown_failed:
+            self.shown_failed = self.cam_failed
+            if self.cam_failed:
+                self.cam_mode_label.configure(text="")
+            self.preview.configure(text=self.t("no_camera" if self.cam_failed else "init_camera"))
+            self._refresh_run_state()
         if self.camera_ready != self.toggle_ready:
             self.toggle_ready = self.camera_ready
+            self.cam_btn.set_text(self._camera_text())
             if self.camera_mode is not None:
                 cw, ch, cfps = self.camera_mode
                 mode_txt = f"{cw}×{ch} · {cfps}fps"
@@ -3020,7 +3261,7 @@ class Panel(tk.Tk):
             self._refresh_run_state()
         self._animate_sleep()
         now_scr = time.monotonic()
-        for i,key in enumerate((0x77,0x78)):
+        for i,key in enumerate((0x77,0x78) if self.gestures_ui else ()):
             down = bool(user.GetAsyncKeyState(key) & 0x8000)
             if not self.binding_hint_key and down and not self.keys[i] and (i==0 or self.enabled):
                 self.switch()
@@ -3065,7 +3306,8 @@ class Panel(tk.Tk):
             if hk_pressed:
                 self.overlay.hide_notice()
                 # Pressing hotkey again while hints are open immediately rescans at your new gaze.
-                rescan = self.hint_mode is not None or self.hint_gaze_req or self.hint_busy
+                rescan = (self.hint_mode is not None or self.hint_gaze_req or self.hint_busy
+                          or self.action is not None)
                 if rescan:
                     self.close_hints()
                 if not self.camera_ready and self.gaze_ready:
@@ -3082,6 +3324,12 @@ class Panel(tk.Tk):
                         self.start_hint_search((float(pt.x), float(pt.y)))
                         self.result = f"{hk_name}: calibrate gaze to target by eye (using cursor)"
             self.hint_key_down = hk_down
+            if hk_pressed:
+                self.hold_since = time.monotonic()
+            if not hk_down:
+                self.hold_since, self.switch_next = None, False
+            elif self.hold_since is not None and time.monotonic() - self.hold_since >= HOLD:
+                self.hold_to_switch()
         while not self.hint_queue.empty():
             ev = self.hint_queue.get_nowait()
             if ev[0] == "elsewhere":
@@ -3094,7 +3342,7 @@ class Panel(tk.Tk):
                     continue
                 self.hint_busy = False
                 src = info.pop("src", [])
-                self.diag.log(ev="hints", ts=round(time.time()), n={k: src.count(k) for k in ("uia", "text", "model", "cv")}, **info)
+                self.diag.log(ev="hints", ts=round(time.time()), n={k: src.count(k) for k in ("uia", "text", "model", "cv", "grab")}, **info)
                 if not rects:
                     self.result = f"{vk_label(self.hint_vk)}: no clickable targets found"
                     self.overlay.show("No targets found near gaze", False, None)
@@ -3108,12 +3356,21 @@ class Panel(tk.Tk):
                     self.hint_mode = {"gaze": gaze_pt, "items": items, "src": src, "det": info.get("det"), "capture": cap_hk,
                                       "until": time.monotonic() + AUTO_TIMEOUT}
                     self.result = f"Press key ({len(items)} targets) or Space/Enter · {vk_label(self.hint_vk)} rescans · Esc cancels"
+            elif ev[0] == "action":
+                if ev[1] == self.hint_seq and self.action is not None:
+                    self.action_event(ev[2])
+            elif ev[0] == "switch":
+                if ev[1] == self.hint_seq:
+                    self.hold_to_switch(ev[2])
             elif ev[0] == "key":
                 _, ev_seq, tag = ev
                 if ev_seq != self.hint_seq:
                     continue
                 mode = self.hint_mode
                 self.close_hints()
+                # Shift asks for more, unless it is only down because it is the hotkey itself.
+                other = mode is not None and mode["capture"].shift and not (
+                    self.hint_vk in (0xA0, 0xA1) and user.GetAsyncKeyState(self.hint_vk) & 0x8000)
                 if mode is not None:
                     rank = 0 if tag == "ENTER" else next((i for i, (k, _) in enumerate(mode["items"]) if k == tag), None)
                     self.diag.log(ev="hint_pick", ts=round(time.time()), det=mode["det"], rank=rank,
@@ -3122,6 +3379,10 @@ class Panel(tk.Tk):
                     items = mode["items"]
                     chosen_rect = items[0][1] if tag == "ENTER" else next((r for k, r in items if k == tag), None)
                     if chosen_rect is not None:
+                        if other:
+                            grab = rank is not None and rank < len(mode["src"]) and mode["src"][rank] == "grab"
+                            self.open_actions(mode, chosen_rect, grab)
+                            continue
                         target_pt = center(chosen_rect)
                         release_modifiers()
                         self.own_click_at = time.monotonic()
@@ -3140,9 +3401,12 @@ class Panel(tk.Tk):
             self.overlay.notice(self.t("no_face"), self.t("no_face_tip"))
         if self.hint_mode is not None and time.monotonic() >= self.hint_mode["until"]:
             self.close_hints("Click hints timed out")
+        self.poll_carry()
+        if self.action is not None and time.monotonic() >= self.action["until"]:
+            self.close_hints(self.t("act_cancel"))
         esc = bool(user.GetAsyncKeyState(0x1B) & 0x8000)
         if esc and not self.esc_down and not self.binding_hint_key:
-            if self.hint_mode is not None or self.hint_gaze_req or self.hint_busy:
+            if self.hint_mode is not None or self.hint_gaze_req or self.hint_busy or self.action is not None:
                 self.close_hints("Click hints canceled")
             elif self.testing_gaze:
                 self.toggle_test_gaze(False)
@@ -3256,7 +3520,7 @@ class Panel(tk.Tk):
             self.overlay.swipe_hints(*c_val)
         elif now_ui >= self.hint_hide_at or not self.enabled or in_ptr:
             self.overlay.swipe_hints(None, None)
-        hint_active = self.finish is not None or self.hint_mode is not None or self.hint_gaze_req or self.hint_busy or self.binding_hint_key
+        hint_active = self.finish is not None or self.hint_mode is not None or self.hint_gaze_req or self.hint_busy or self.binding_hint_key or self.action is not None
         self.after(20 if (in_ptr or self.testing_gaze or hint_active) else 40, self.poll)
 
 
@@ -3268,6 +3532,7 @@ if __name__ == "__main__":
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    user_data.bring_over()
     app = Panel()
     app._exit_on_close = True
     app.mainloop()

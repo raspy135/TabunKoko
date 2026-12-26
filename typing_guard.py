@@ -15,6 +15,8 @@ IGNORED = {0x77, 0x78}  # F8 and F9 are TabunKoko's own hotkeys
 WM_INPUT, WM_QUIT = 0x00FF, 0x0012
 RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RI_KEY_BREAK, RI_KEY_E0 = 0x100, 0x10000003, 1, 1, 2
 HWND_MESSAGE = -3
+MENU_KEYS = {0xA4, 0xA5, 0x5B, 0x5C}    # pressed alone, Alt opens the app's menu and Win the Start menu
+QUIET_KEY = 0xE8    # an unassigned key: with it in between, Alt no longer counts as pressed alone
 
 
 class RAWINPUTDEVICE(ctypes.Structure):
@@ -59,6 +61,11 @@ def _matches_raw_vk(raw_kb, target_vk):
     return vk == target_vk
 
 
+def _should_quiet(raw_kb, hotkey):
+    """True for a press of the hotkey when it is one that opens a menu by itself."""
+    return hotkey in MENU_KEYS and not raw_kb.Flags & RI_KEY_BREAK and _matches_raw_vk(raw_kb, hotkey)
+
+
 class TypingGuard:
     """Remembers the latest key press; active() is true shortly after it."""
 
@@ -68,6 +75,7 @@ class TypingGuard:
         self.last = None
         self.error = None
         self.thread_id = None
+        self.quiet = lambda: False      # is the ignored key in use as a hotkey right now?
 
     def pressed(self, now=None):
         self.last = time.monotonic() if now is None else now
@@ -117,6 +125,12 @@ class TypingGuard:
                     size = w.UINT(ctypes.sizeof(raw))
                     got = user.GetRawInputData(w.HANDLE(msg.lParam), RID_INPUT, ctypes.byref(raw),
                                                ctypes.byref(size), header)
+                    # At every press and repeat: each one makes Alt "alone" again. Here and not
+                    # in the window's timer, which a quick tap slips past.
+                    if (got != 0xFFFFFFFF and raw.header.dwType == RIM_TYPEKEYBOARD
+                            and _should_quiet(raw.keyboard, self.ignored_vk) and self.quiet()):
+                        user.keybd_event(QUIET_KEY, 0, 0, 0)
+                        user.keybd_event(QUIET_KEY, 0, 2, 0)
                     # Simulated keys (no device), such as TabunKoko's own key
                     # events, are not the user typing.
                     if (got != 0xFFFFFFFF and raw.header.dwType == RIM_TYPEKEYBOARD and raw.header.hDevice

@@ -642,6 +642,66 @@ def omni_detector(use_gpu=None):
     return _OMNI
 
 
+_ask = ctypes.WinDLL("user32")      # own copy: these argument types must not reach other modules
+_ask.SendMessageTimeoutW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ctypes.c_void_p)
+_ask.WindowFromPoint.argtypes, _ask.WindowFromPoint.restype = (w.POINT,), w.HWND
+_ask.GetAncestor.argtypes, _ask.GetAncestor.restype = (w.HWND, w.UINT), w.HWND
+
+
+def moves_window(x, y, root, timeout=30):
+    """Would pressing the mouse here drag the window `root`? None when it does not answer.
+
+    The window that gets the mouse is asked, not the outer one: File Explorer has its
+    title bar in an inner window and knows nothing about it outside.
+    """
+    hwnd = _ask.WindowFromPoint(w.POINT(x, y))
+    if not hwnd or _ask.GetAncestor(hwnd, 2) != root:
+        return False
+    spot = ctypes.c_size_t()
+    packed = (y & 0xFFFF) << 16 | (x & 0xFFFF)
+    if not _ask.SendMessageTimeoutW(hwnd, 0x84, 0, packed, 2, timeout, ctypes.byref(spot)):     # WM_NCHITTEST
+        return None
+    return spot.value == 2      # HTCAPTION
+
+
+def _caption_points(gaze_pt, radius, scale, root, budget=.12):
+    """Points near the gaze where pressing the mouse would drag the window, as rows [(x, y), ...].
+
+    Many apps have no visible title bar, only empty places that move the window. Nothing on
+    the screen shows them, but the window itself tells Windows (WM_NCHITTEST = HTCAPTION).
+    """
+    from focus_actions import frame
+    if not root:
+        return []
+    end, step = time.monotonic() + budget, round(12 * scale)
+    left, top, right, _ = frame(root)
+    rows = []
+    for down in (16, 7):        # the middle of a usual title bar, then the strip above browser tabs
+        y, row = round(top + down * scale), []
+        if abs(y - gaze_pt[1]) > radius:
+            continue
+        for x in range(round(max(left, gaze_pt[0] - radius)), round(min(right, gaze_pt[0] + radius)), step):
+            moves = moves_window(x, y, root) if time.monotonic() < end else None
+            if moves is None:
+                return rows + [row]     # busy app: use what is known so far
+            if moves:
+                row.append((x, y))
+        rows.append(row)
+    return rows
+
+
+def pick_grab_spot(rows, taken, gaze_pt, scale):
+    """The free place nearest to the gaze to grab the window by, as a small rect. None when there is no room."""
+    step, half_w, half_h = round(12 * scale), round(18 * scale), round(6 * scale)
+    for row in rows:
+        free = {x for x, y in row if all(gap(r, (x, y)) > 8 * scale for r in taken)}
+        spots = [(x, y) for x, y in row if {x - step, x, x + step} <= free]
+        if spots:
+            x, y = min(spots, key=lambda p: abs(p[0] - gaze_pt[0]))
+            return x - half_w, y - half_h, x + half_w, y + half_h
+    return None
+
+
 def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None):
     """Locate up to `limit` clickable targets around gaze_pt using UIA + a UI detector + vision.
 
@@ -673,6 +733,16 @@ def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None
             uia_done.set()
 
     threading.Thread(target=_run_uia, daemon=True).start()
+    caption = []
+
+    def _run_caption():
+        try:
+            caption.extend(_caption_points((gx, gy), radius, scale, target_root))
+        except Exception:
+            pass
+
+    caption_run = threading.Thread(target=_run_caption, daemon=True)
+    caption_run.start()
 
     vis = []
     omni_boxes = []
@@ -708,8 +778,17 @@ def find_candidates(gaze_pt, limit=len(KEYS), uia_timeout=UIA_TIMEOUT, info=None
     picked = merge_candidates(uia_interactive, omni_boxes if backup else omni_boxes + vis, (gx, gy),
                               limit=limit, scale=scale, uia_text_rects=uia_text, prefer_rect=prefer_rect,
                               backup_rects=vis if backup else ())
+    caption_run.join(.05)       # done long ago, unless the app is busy
+    grab = None
+    if not caption_run.is_alive():
+        # The detectors sometimes see a box in the empty strip. Windows knows better, so as a
+        # second try only the controls that the app itself reports are avoided.
+        controls = [r for r in picked if r in set(uia_interactive)]
+        grab = pick_grab_spot(caption, picked, (gx, gy), scale) or pick_grab_spot(caption, controls, (gx, gy), scale)
+    if grab is not None:
+        picked = picked[:limit - 1] + [grab]    # last, so that Enter still takes the nearest target
     if info is not None:
-        groups = (("uia", set(uia_interactive)), ("text", set(uia_text)), ("model", set(omni_boxes)))
+        groups = (("grab", {grab}), ("uia", set(uia_interactive)), ("text", set(uia_text)), ("model", set(omni_boxes)))
         info.update(det="aether" if isinstance(det, AetherDetector) else "omni",
                     ms=round((time.monotonic() - t0) * 1000), uia_ok=uia_done.is_set(),
                     src=[next((name for name, rects in groups if r in rects), "cv") for r in picked])
@@ -729,8 +808,12 @@ class HotkeyCapture:
     RegisterHotKey so pressing a badge letter never types into the active app,
     even while Shift or Alt is still held down."""
 
-    def __init__(self, keys, on_pick):
+    ARROWS = (("LEFT", 0x25), ("UP", 0x26), ("RIGHT", 0x27), ("DOWN", 0x28))
+
+    def __init__(self, keys, on_pick, once=True, arrows=False):
         self.keys = list(keys)
+        self.once, self.arrows = once, arrows
+        self.shift = False      # was Shift down with the key that was picked?
         self.on_pick = on_pick
         self.tid = None
         self.thread = None
@@ -755,16 +838,21 @@ class HotkeyCapture:
         self.tid = ctypes.windll.kernel32.GetCurrentThreadId()
         id_map = {}
         next_id = 1
-        for tag, mod, vk in self.bindings_for(self.keys):
+        wanted = self.bindings_for(self.keys)
+        if self.arrows:     # these may repeat while held
+            wanted += [(tag, mod & ~MOD_NOREPEAT, vk) for tag, vk in self.ARROWS for mod in HOTKEY_MODS]
+        for tag, mod, vk in wanted:
             if user.RegisterHotKey(None, next_id, mod, vk):
-                id_map[next_id] = tag
+                id_map[next_id] = tag, bool(mod & MOD_SHIFT)
                 next_id += 1
         try:
             msg = w.MSG()
             while not self.stopped.is_set() and user.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == WM_HOTKEY and msg.wParam in id_map:
-                    self.on_pick(id_map[msg.wParam])
-                    break
+                    tag, self.shift = id_map[msg.wParam]
+                    self.on_pick(tag)
+                    if self.once:
+                        break
         finally:
             for hid in id_map:
                 user.UnregisterHotKey(None, hid)

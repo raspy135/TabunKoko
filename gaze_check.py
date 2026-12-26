@@ -54,7 +54,10 @@ def main():
 
     say("Gaze accuracy check\n\nLook at each blue dot until it moves. Turn your head naturally.\n\n"
         "Space or click: start      Esc: quit")
-    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    import cameras
+    from shortcuts import load_settings
+    camera = (cameras.to_try(cameras.list_cameras(), load_settings()["cam_id"]) or [cameras.FIRST])[0]
+    cap = cv2.VideoCapture(camera.dshow, cv2.CAP_DSHOW)
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(3, 1280)   # same as TabunKoko, so the numbers match
     cap.set(4, 720)

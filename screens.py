@@ -11,6 +11,7 @@ import time
 import numpy as np
 
 import gaze
+import user_data
 
 OUTER_DOT = np.array([.982, .978])     # the last calibration dot, as a share of the monitor
 Screen = namedtuple("Screen", "id rect dpi primary")   # rect: x0, y0, x1, y1 on the virtual desktop
@@ -135,7 +136,7 @@ class ScreenGaze:
     ELSEWHERE = .20     # m: this far outside every calibrated monitor means the eyes are on another one
     OFFSETS, MIN_OFFSETS, OFFSET_TIME = 9, 3, 900.
 
-    def __init__(self, folder=gaze.ROOT, lister=list_screens, clock=time.time):
+    def __init__(self, folder=user_data.FOLDER, lister=list_screens, clock=time.time):
         self.folder, self.lister, self.clock = folder, lister, clock
         self.screens = lister()
         self.cals = []

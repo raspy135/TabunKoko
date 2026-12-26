@@ -1,6 +1,6 @@
 import unittest
 from shortcuts import Gestures
-from typing_guard import RAWKEYBOARD, RI_KEY_E0, TypingGuard, _matches_raw_vk
+from typing_guard import RAWKEYBOARD, RI_KEY_BREAK, RI_KEY_E0, TypingGuard, _matches_raw_vk, _should_quiet
 
 
 class TypingGuardTests(unittest.TestCase):
@@ -42,6 +42,14 @@ class TypingGuardTests(unittest.TestCase):
         self.assertTrue(_matches_raw_vk(RAWKEYBOARD(VKey=0x10, MakeCode=0x2A), 0xA0))
         self.assertTrue(_matches_raw_vk(RAWKEYBOARD(VKey=0x73), 0x73))
         self.assertFalse(_matches_raw_vk(RAWKEYBOARD(VKey=0x73), 0x74))
+
+    def test_only_a_press_of_an_alt_or_win_hotkey_is_quieted(self):
+        right_alt = RAWKEYBOARD(VKey=0x12, Flags=RI_KEY_E0)
+        self.assertTrue(_should_quiet(right_alt, 0xA5))
+        self.assertFalse(_should_quiet(RAWKEYBOARD(VKey=0x12, Flags=RI_KEY_E0 | RI_KEY_BREAK), 0xA5))
+        self.assertFalse(_should_quiet(RAWKEYBOARD(VKey=0x12, Flags=0), 0xA5))      # the other Alt stays normal
+        self.assertFalse(_should_quiet(RAWKEYBOARD(VKey=0x11, Flags=RI_KEY_E0), 0xA3))
+        self.assertFalse(TypingGuard().quiet())
 
 
 if __name__ == "__main__":

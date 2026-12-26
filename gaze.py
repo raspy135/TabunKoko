@@ -12,9 +12,11 @@ import threading
 import time
 import numpy as np
 
+import user_data
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
-STORE = os.path.join(ROOT, "gaze_unigaze.json")
-DRIFT_STORE = os.path.join(ROOT, "gaze_unigaze_drift.json")
+STORE = os.path.join(user_data.FOLDER, "gaze_unigaze.json")
+DRIFT_STORE = os.path.join(user_data.FOLDER, "gaze_unigaze_drift.json")
 
 VERSION = 7  # UniGaze (12-d ray); older calibrations are ignored
 
@@ -812,6 +814,7 @@ class DriftCorrector:
     AGREE = 3
     AGREE_WITHIN = 260.
     AGREE_TIME = 180.   # s
+    SAME_SPOT = 80.
     KEEP = 40
     NEW_POSTURE = 800.  # align(): a miss this large means the old samples are obsolete
     BIAS_SD, LOCAL_SD, LENGTH = 400., 150., 1200.
@@ -916,7 +919,11 @@ class DriftCorrector:
                 return True
             # One big miss usually means the user looked elsewhere. Several that
             # agree mean the estimate itself has shifted.
-            self.pending = [r for r in self.pending if now - r[0] <= self.AGREE_TIME][-(self.AGREE - 1):] + [item]
+            # Clicks on one spot count once: a double-click, or another program clicking there, agrees with itself.
+            spot = np.array([float(target[0]), float(target[1])])
+            others = [r for r in self.pending if now - r[0] <= self.AGREE_TIME
+                      and np.hypot(r[1] + r[3] - spot[0], r[2] + r[4] - spot[1]) > self.SAME_SPOT * self.scale]
+            self.pending = others[-(self.AGREE - 1):] + [item]
             errors = np.array([r[3:5] for r in self.pending])
             spread = np.linalg.norm(errors - np.median(errors, axis=0), axis=1).max()
             if len(self.pending) < self.AGREE or spread > self.AGREE_WITHIN * self.scale:

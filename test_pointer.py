@@ -228,6 +228,14 @@ class GazeModelTests(unittest.TestCase):
         dc.align((3000., 1000.), (1500., 1000.))   # contradicts everything: new posture
         self.assertEqual(len(dc.samples), 1)
 
+    def test_repeated_clicks_on_one_spot_do_not_replace_the_correction(self):
+        dc = gaze.DriftCorrector()
+        for x, y in ((500, 500), (2000, 900), (3000, 1500)):
+            dc.learn((x, y), (x + 100, y + 50))
+        for raw in ((2272, 1025), (2369, 1066), (2247, 1042), (2300, 1050)):     # another program at (691, 625)
+            self.assertFalse(dc.learn(raw, (691, 625)))
+        self.assertEqual(len(dc.samples), 3)
+
     def test_clicks_recover_a_large_shift_only_when_they_agree(self):
         dc = gaze.DriftCorrector()
         self.assertFalse(dc.learn((500., 500.), (1500., 500.)))

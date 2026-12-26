@@ -157,6 +157,17 @@ class GazeClickTests(unittest.TestCase):
         self.assertLess(elapsed, 0.7)
         self.assertTrue(len(rects) >= 1)
 
+    def test_grab_spot_is_free_and_near_the_gaze(self):
+        from gaze_click import pick_grab_spot
+        row = [(x, 16) for x in range(0, 600, 12)]
+        x0, y0, x1, y1 = pick_grab_spot([row], [], (300, 200), 1.)
+        self.assertEqual(((x0 + x1) / 2, (y0 + y1) / 2), (300, 16))
+        spot = pick_grab_spot([row], [(200, 0, 400, 30)], (310, 200), 1.)   # a button is there: beside it
+        self.assertGreater(spot[0], 400)
+        self.assertIsNone(pick_grab_spot([row], [(0, 0, 600, 30)], (300, 200), 1.))
+        self.assertIsNone(pick_grab_spot([[(0, 16), (24, 16)], []], [], (0, 0), 1.))    # gaps between: too narrow
+        self.assertEqual(pick_grab_spot([[], row], [], (300, 200), 1.)[1], 10)          # the second row helps
+
     def test_park_cursor_helpers(self):
         from shortcuts import park_cursor_pos, should_park_cursor
         self.assertEqual(park_cursor_pos(3840, 2160), (3839, 1080))

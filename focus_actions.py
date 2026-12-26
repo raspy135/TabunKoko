@@ -125,6 +125,38 @@ def windows():
     return found
 
 
+def choose_looked_at(layout, active, point, reach):
+    """The window someone means when they look at a point and want another one than the active.
+
+    layout: [(hwnd, rect)] from front to back. What is seen within reach of the gaze comes first,
+    because eyes are never exact; then the window hidden right behind the active one; then the nearest.
+    """
+    def hit(x, y, skip=None):
+        return next((h for h, (x0, y0, x1, y1) in layout if h != skip and x0 <= x < x1 and y0 <= y < y1), None)
+    for ring in range(7):
+        r = reach * ring / 6
+        for turn in range(16 if ring else 1):
+            seen = hit(point[0] + r * math.cos(turn * math.pi / 8), point[1] + r * math.sin(turn * math.pi / 8))
+            if seen is not None and seen != active:
+                return seen
+    behind = hit(*point, skip=active)
+    if behind is not None:
+        return behind
+    others = [(math.hypot(max(x0 - point[0], 0, point[0] - x1), max(y0 - point[1], 0, point[1] - y1)), n, h)
+              for n, (h, (x0, y0, x1, y1)) in enumerate(layout) if h != active]
+    return min(others)[2] if others else None
+
+
+def looked_at(point, scale=1.):
+    """The window to switch to from the active one, or None when there is no other."""
+    items = windows()
+    active = user.GetForegroundWindow()
+    if active not in items:     # a dialog belongs to its window
+        active = user.GetAncestor(w.HWND(active), 3)
+    layout = [(h, frame(h)) for h in items if not user.IsIconic(w.HWND(h))]
+    return choose_looked_at(layout, active, point, 120 * scale)
+
+
 def frame(hwnd):
     """Visible window bounds, without the invisible resize border."""
     rect = w.RECT()
