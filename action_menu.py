@@ -144,6 +144,35 @@ def move_window(hwnd, corner):
     return bool(user.SetWindowPos(w.HWND(hwnd), None, round(x), round(y), 0, 0, 0x1 | 0x4 | 0x10))
 
 
+class Scroll:
+    """The arrow keys scroll what was looked at, whichever window is active."""
+    NOTCH = 120         # wheel units for a tap
+    HELD = 60           # for each repeat of a held key, which come about 30 times a second
+    REPEAT = .12        # s: presses closer together than this come from holding the key
+    IDLE = 20.          # s without an arrow key until they belong to the active app again
+
+    def __init__(self, point, idle=IDLE):
+        self.point, self.began = point, time.monotonic()
+        self.until, self.last, self.used = self.began + idle, None, False
+        self.part = 0       # what a held key left short of a whole notch
+
+    def step(self, tag, at):
+        """Wheel units for an arrow key pressed at that time: positive scrolls up."""
+        held = self.last is not None and self.last[0] == tag and at - self.last[1] < self.REPEAT
+        self.last, self.until = (tag, at), at + self.IDLE
+        # Many apps wait for whole notches: a tap also makes up for the rest, or it would do nothing.
+        units = (self.HELD if held else self.NOTCH + self.part) * (1 if tag == "UP" else -1)
+        self.part = (self.part + self.HELD) % self.NOTCH if held else 0
+        return units
+
+    def turn(self, tag, at):
+        if not self.used:       # the wheel goes to whatever is under the cursor
+            self.used = True
+            release_modifiers()     # Ctrl would zoom, Shift would go sideways
+            user.SetCursorPos(round(self.point[0]), round(self.point[1]))
+        user.mouse_event(0x0800, 0, 0, self.step(tag, at), 0)   # MOUSEEVENTF_WHEEL
+
+
 class Carry:
     """Something on its way to a new place: it follows the eyes until an arrow key takes over."""
 

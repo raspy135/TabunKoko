@@ -35,11 +35,16 @@ Hold <kbd>Shift</kbd> while you press the letter and a short list opens instead:
 - **Drag and move the window:** an outline follows your eyes. Look where it should go, adjust with the arrow keys if you like, and press <kbd>Enter</kbd>.
 - **No title bar?** Many apps can be moved by an empty spot you can't see. A letter appears there too, and its list can also move the window left, right or to the middle without changing its size.
 
+### Scroll without the mouse
+
+Press <kbd>Right Alt</kbd>, then <kbd>↑</kbd> or <kbd>↓</kbd> instead of a letter. What you're looking at scrolls, even in a window that isn't active. Hold the key to keep going. <kbd>Esc</kbd> or any other key ends it.
+
 ## Get started
 
 1. Download **TabunKoko-win64.zip** from [Releases](../../releases), right-click it and choose "Extract All"
 2. Double-click **Start.cmd** (no Python needed)
 3. Press **Calibrate** once and follow the dots, about 55 seconds. When the header says "Ready", you're set
+4. Press **Practice** to try clicking, switching windows and scrolling by eye, one at a time
 
 > [!TIP]
 > Hints may land a little off right after calibration. TabunKoko learns from where you click and corrects itself as you use it.

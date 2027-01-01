@@ -810,7 +810,8 @@ class HotkeyCapture:
 
     ARROWS = (("LEFT", 0x25), ("UP", 0x26), ("RIGHT", 0x27), ("DOWN", 0x28))
 
-    def __init__(self, keys, on_pick, once=True, arrows=False):
+    def __init__(self, keys, on_pick, once=True, arrows=()):
+        """arrows: which of the arrow keys to take as well."""
         self.keys = list(keys)
         self.once, self.arrows = once, arrows
         self.shift = False      # was Shift down with the key that was picked?
@@ -839,8 +840,8 @@ class HotkeyCapture:
         id_map = {}
         next_id = 1
         wanted = self.bindings_for(self.keys)
-        if self.arrows:     # these may repeat while held
-            wanted += [(tag, mod & ~MOD_NOREPEAT, vk) for tag, vk in self.ARROWS for mod in HOTKEY_MODS]
+        # These may repeat while held
+        wanted += [(tag, mod & ~MOD_NOREPEAT, vk) for tag, vk in self.ARROWS if tag in self.arrows for mod in HOTKEY_MODS]
         for tag, mod, vk in wanted:
             if user.RegisterHotKey(None, next_id, mod, vk):
                 id_map[next_id] = tag, bool(mod & MOD_SHIFT)

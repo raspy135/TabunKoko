@@ -21,6 +21,7 @@ from gaze_click import (AUTO_TIMEOUT, KEYS, CandidateOverlay, HotkeyCapture,
 from i18n import VALID_LANGS, resolve_lang, tr
 from overlay import Overlay
 from pointer import GazePointer, HandNudge, center
+from practice import Practice
 import gaze
 from screens import ScreenGaze, scale_at, screen_at
 from switcher import click_at, desktop_bounds
@@ -1293,6 +1294,8 @@ class Panel(tk.Tk):
         self.bind_prev_down = set()
         self.hint_mode = None
         self.action = None          # the open list of proposals
+        self.scroll = None          # the arrow keys scroll there
+        self.practice = None
         self.hold_since = None      # the hint key went down then and may still become a window switch
         self.switch_next = False    # held before the gaze was known
         self.hint_from = None       # where the last hints were looked for
@@ -1414,7 +1417,11 @@ class Panel(tk.Tk):
         self.test_gaze_btn = PillButton(btn_row, self.t("btn_test_gaze"), self.toggle_test_gaze,
                                         variant="secondary", selected=False, bg=BG, padx=14, pady=8, radius=8,
                                         expand=True, font=ui_font(9, "bold"))
-        self.test_gaze_btn.pack(side="left", fill="x", expand=True)
+        self.test_gaze_btn.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.practice_btn = PillButton(btn_row, self.t("btn_practice"), self.start_practice,
+                                       variant="secondary", selected=False, bg=BG, padx=14, pady=8, radius=8,
+                                       expand=True, font=ui_font(9, "bold"))
+        self.practice_btn.pack(side="left", fill="x", expand=True)
 
         tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(14, 10))
         r_gpu = tk.Frame(body, bg=BG)
@@ -1726,6 +1733,7 @@ class Panel(tk.Tk):
             w.configure(text=self.t(k))
         self.cal_btn.set_text(self.t("btn_calibrate"))
         self.test_gaze_btn.set_text(self.t("btn_stop_test" if self.testing_gaze else "btn_test_gaze"))
+        self.practice_btn.set_text(self.t("btn_practice"))
         self.mode_buttons[False].set_text(self.t("mode_alttab"))
         self.mode_buttons[True].set_text(self.t("mode_position"))
         self.hand_buttons["Right"].set_text(self.t("hand_right"))
@@ -2153,11 +2161,47 @@ class Panel(tk.Tk):
         if self.action is not None:
             self.action["capture"].stop()
             self.action = None
+        if self.scroll is not None:
+            self.scroll["capture"].stop()
+            if self.scroll["move"].used:
+                self._park_cursor_after_click(self.scroll["move"].point)
+            self.scroll = None
         self.switch_next, self.hint_from = False, None
         self.action_overlay.hide()
         self.path_overlay.hide()
         if message:
             self.result = message
+
+    def open_scroll(self, point, tag=None, idle=action_menu.Scroll.IDLE):
+        """Up and Down scroll at this point until another key, a click or Esc."""
+        seq = self.hint_seq
+        capture = HotkeyCapture([], lambda tag: self.hint_queue.put(("scroll", seq, tag, time.monotonic())),
+                                once=False, arrows=("UP", "DOWN"))
+        capture.start()
+        self.hold_since = None      # an arrow while the hotkey is still down means scrolling, not switching
+        self.scroll = {"move": action_menu.Scroll(point, idle), "capture": capture}
+        if tag is not None:
+            self.scroll_key(tag, time.monotonic())
+
+    def scroll_key(self, tag, at):
+        if tag not in ("UP", "DOWN"):
+            self.close_hints(self.t("scroll_done"))
+            return
+        move = self.scroll["move"]
+        if not move.used:
+            self.diag.log(ev="scroll", ts=round(time.time()))
+            self.hint_overlay.show([("\u2195", (*move.point, *move.point))])
+            self.result = self.t("scroll_tip", key=self.hint_key_name())
+        move.turn(tag, at)
+
+    def poll_scroll(self):
+        """The arrow keys go back to the active app as soon as something else is done."""
+        if self.scroll is None:
+            return
+        move, guard = self.scroll["move"], self.guard
+        typed = guard.last is not None and guard.last > move.began and guard.last_vk not in (0x26, 0x28)
+        if typed or self.mouse_down or time.monotonic() >= move.until:
+            self.close_hints(self.t("scroll_done") if move.used else None)
 
     def open_actions(self, mode, rect, grab=False):
         """Shift + letter: a list of other things to do there."""
@@ -2165,7 +2209,8 @@ class Panel(tk.Tk):
             mode["capture"].thread.join(.3)     # until it lets go of Enter and Space
         point, seq = center(rect), self.hint_seq
         self.looks.observe(mode["gaze"], point)
-        capture = HotkeyCapture([], lambda tag: self.hint_queue.put(("action", seq, tag)), once=False, arrows=True)
+        capture = HotkeyCapture([], lambda tag: self.hint_queue.put(("action", seq, tag)), once=False,
+                                arrows=("LEFT", "UP", "RIGHT", "DOWN"))
         capture.start()
         hwnd = action_menu.window_at(point)
         self.action = {"point": point, "rect": rect, "hwnd": hwnd, "found": self.actions_for(point, hwnd, grab), "chosen": 0,
@@ -2290,11 +2335,14 @@ class Panel(tk.Tk):
     def hold_to_switch(self, point=None):
         """The hint key is still down: go to the window being looked at, never the active one."""
         self.hold_since = None
+        if self.practice is not None and self.practice.step != "switch":
+            return      # nothing to switch to yet: keep the hints
         point = point or self.hint_from
         if point is None:
             self.switch_next = self.hint_gaze_req
             return
-        target = looked_at(point, max(1., scale_at(point)))
+        find = looked_at if self.practice is None else self.practice.look
+        target = find(point, max(1., scale_at(point)))
         self.diag.log(ev="hold", ts=round(time.time()), switch=target is not None)
         self.close_hints(" ")
         if target is None:
@@ -2304,6 +2352,31 @@ class Panel(tk.Tk):
                 self.commands.put_nowait((self.epoch, ("look", target), target, time.monotonic()))
             except queue.Full:
                 pass    # still busy with the last switch
+
+    def start_practice(self):
+        """Click, switch windows and scroll by eye, on a stage of their own."""
+        if self.practice is not None or self.calibrating:
+            return
+        problem = ("no_camera" if not self.camera_ready else "pr_needs_cal" if not self.gaze_ready
+                   else "pr_needs_hints" if not self.click_hints_on else None)
+        if problem:
+            self.result = self.t(problem)
+            return
+        self.toggle_test_gaze(False)
+        self.end_finish(done=False)
+        self.close_screen_cards()
+        # The monitor this window is on, unless only another one is calibrated
+        here = screen_at((self.winfo_rootx() + self.winfo_width() / 2, self.winfo_rooty() + self.winfo_height() / 2),
+                         self.looks.screens)
+        screen = here if self.looks.calibrated(here) else next(filter(self.looks.calibrated, self.looks.screens), here)
+        self.practice = Practice(self, self.t, self.hint_key_name(), screen.rect, self.screen_scale(screen),
+                                 by_hint=lambda: time.monotonic() - self.own_click_at < .4,
+                                 scrolling=lambda: self.scroll is not None and self.scroll["move"].used,
+                                 clear=self.close_hints, on_end=self.practice_ended)
+
+    def practice_ended(self):
+        self.practice = None
+        self.result = self.t("pr_ended")
 
     def set_speed(self, val):
         self.pointer_speed = round(min(2.0, max(.5, float(val))), 1)
@@ -3307,7 +3380,7 @@ class Panel(tk.Tk):
                 self.overlay.hide_notice()
                 # Pressing hotkey again while hints are open immediately rescans at your new gaze.
                 rescan = (self.hint_mode is not None or self.hint_gaze_req or self.hint_busy
-                          or self.action is not None)
+                          or self.action is not None or self.scroll is not None)
                 if rescan:
                     self.close_hints()
                 if not self.camera_ready and self.gaze_ready:
@@ -3341,17 +3414,21 @@ class Panel(tk.Tk):
                 if ev_seq != self.hint_seq or not self.click_hints_on:
                     continue
                 self.hint_busy = False
+                if self.practice is not None:
+                    self.practice.hints(rects)
                 src = info.pop("src", [])
                 self.diag.log(ev="hints", ts=round(time.time()), n={k: src.count(k) for k in ("uia", "text", "model", "cv", "grab")}, **info)
                 if not rects:
                     self.result = f"{vk_label(self.hint_vk)}: no clickable targets found"
                     self.overlay.show("No targets found near gaze", False, None)
+                    self.open_scroll(gaze_pt, idle=AUTO_TIMEOUT)    # plain text can still be scrolled
                 else:
                     items = list(zip(KEYS, rects))
                     self.hint_overlay.show(items, gaze_pt)
                     self._draw_gaze_viz(gaze_pt)
                     cur_seq = self.hint_seq
-                    cap_hk = HotkeyCapture([k for k, _ in items], lambda tag, s=cur_seq: self.hint_queue.put(("key", s, tag)))
+                    cap_hk = HotkeyCapture([k for k, _ in items], lambda tag, s=cur_seq: self.hint_queue.put(("key", s, tag)),
+                                           arrows=("UP", "DOWN"))
                     cap_hk.start()
                     self.hint_mode = {"gaze": gaze_pt, "items": items, "src": src, "det": info.get("det"), "capture": cap_hk,
                                       "until": time.monotonic() + AUTO_TIMEOUT}
@@ -3359,6 +3436,9 @@ class Panel(tk.Tk):
             elif ev[0] == "action":
                 if ev[1] == self.hint_seq and self.action is not None:
                     self.action_event(ev[2])
+            elif ev[0] == "scroll":
+                if ev[1] == self.hint_seq and self.scroll is not None:
+                    self.scroll_key(*ev[2:])
             elif ev[0] == "switch":
                 if ev[1] == self.hint_seq:
                     self.hold_to_switch(ev[2])
@@ -3368,6 +3448,12 @@ class Panel(tk.Tk):
                     continue
                 mode = self.hint_mode
                 self.close_hints()
+                if tag in ("UP", "DOWN"):
+                    if mode is not None:
+                        if mode["capture"].thread is not None:
+                            mode["capture"].thread.join(.3)     # until it lets go of the arrow keys
+                        self.open_scroll(mode["gaze"], tag)
+                    continue
                 # Shift asks for more, unless it is only down because it is the hotkey itself.
                 other = mode is not None and mode["capture"].shift and not (
                     self.hint_vk in (0xA0, 0xA1) and user.GetAsyncKeyState(self.hint_vk) & 0x8000)
@@ -3402,12 +3488,17 @@ class Panel(tk.Tk):
         if self.hint_mode is not None and time.monotonic() >= self.hint_mode["until"]:
             self.close_hints("Click hints timed out")
         self.poll_carry()
+        self.poll_scroll()
+        if self.practice is not None:
+            self.practice.poll()
         if self.action is not None and time.monotonic() >= self.action["until"]:
             self.close_hints(self.t("act_cancel"))
         esc = bool(user.GetAsyncKeyState(0x1B) & 0x8000)
         if esc and not self.esc_down and not self.binding_hint_key:
-            if self.hint_mode is not None or self.hint_gaze_req or self.hint_busy or self.action is not None:
+            if self.hint_mode is not None or self.hint_gaze_req or self.hint_busy or self.action is not None or self.scroll is not None:
                 self.close_hints("Click hints canceled")
+            elif self.practice is not None:
+                self.practice.end()
             elif self.testing_gaze:
                 self.toggle_test_gaze(False)
                 self.result = "Gaze test stopped"
@@ -3520,7 +3611,7 @@ class Panel(tk.Tk):
             self.overlay.swipe_hints(*c_val)
         elif now_ui >= self.hint_hide_at or not self.enabled or in_ptr:
             self.overlay.swipe_hints(None, None)
-        hint_active = self.finish is not None or self.hint_mode is not None or self.hint_gaze_req or self.hint_busy or self.binding_hint_key or self.action is not None
+        hint_active = self.finish is not None or self.hint_mode is not None or self.hint_gaze_req or self.hint_busy or self.binding_hint_key or self.action is not None or self.scroll is not None
         self.after(20 if (in_ptr or self.testing_gaze or hint_active) else 40, self.poll)
 
 

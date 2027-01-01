@@ -73,11 +73,13 @@ class TypingGuard:
         self.pause = pause
         self.ignored_vk = ignored_vk
         self.last = None
+        self.last_vk = None
         self.error = None
         self.thread_id = None
         self.quiet = lambda: False      # is the ignored key in use as a hotkey right now?
 
-    def pressed(self, now=None):
+    def pressed(self, now=None, vk=None):
+        self.last_vk = vk       # first: another thread reads it once the time is new
         self.last = time.monotonic() if now is None else now
 
     def active(self, now=None):
@@ -137,7 +139,7 @@ class TypingGuard:
                             and not raw.keyboard.Flags & RI_KEY_BREAK
                             and raw.keyboard.VKey not in IGNORED
                             and not _matches_raw_vk(raw.keyboard, self.ignored_vk)):
-                        self.pressed()
+                        self.pressed(vk=raw.keyboard.VKey)
                 # DefWindowProc releases the raw input buffer.
                 user.DispatchMessageW(ctypes.byref(msg))
         finally:
